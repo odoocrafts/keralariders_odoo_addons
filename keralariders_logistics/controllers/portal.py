@@ -120,10 +120,7 @@ class LogisticsPortal(CustomerPortal):
         values['is_delivery_executive'] = bool(delivery_executive)
         
         if delivery_executive:
-            domain = delivery_executive._my_tasks_domain() + [
-                ('state', 'not in', ('delivered', 'cancelled')),
-            ]
-            assigned_shipment_count = request.env['logistics.shipment'].sudo().search_count(domain)
+            assigned_shipment_count = delivery_executive._portal_open_task_count()
             values['assigned_shipment_count'] = str(assigned_shipment_count) if assigned_shipment_count > 0 else '0 '
             Transfer = request.env['logistics.account.transfer'].sudo()
             undeposited = 0

@@ -110,6 +110,21 @@ class DeliveryExecutive(models.Model):
         pending_shipments = (all_shipments - delivered_shipments).filtered(lambda rec: rec.state != 'cancelled')
         return all_shipments, delivered_shipments, pending_shipments
 
+    def _portal_open_task_count(self):
+        """Open Pickup plus Delivery rows, the same lists My Tasks shows.
+
+        ``pickup_executive_id`` stays set after the hub takes the parcel, so
+        counting every historical assignment shows work this rider no longer
+        has. The two task lists use disjoint states, so the sum does not
+        count a shipment twice.
+        """
+        self.ensure_one()
+        Shipment = self.env['logistics.shipment']
+        return (
+            Shipment.search_count(self._pickup_tasks_domain())
+            + Shipment.search_count(self._delivery_tasks_domain())
+        )
+
     def _my_tasks_domain(self):
         """Shipments assigned to this DE at shipment or leg level."""
         self.ensure_one()

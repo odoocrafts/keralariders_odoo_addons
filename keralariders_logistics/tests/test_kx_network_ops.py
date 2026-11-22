@@ -152,6 +152,25 @@ class TestKxNetworkOps(IndiapostHermeticMixin, TransactionCase):
         })
         self.assertIn(shipment, Shipment.search(driver._delivery_tasks_domain()))
         self.assertNotIn(shipment, Shipment.search(driver._pickup_tasks_domain()))
+        self.assertEqual(self.executive._portal_open_task_count(), 0)
+        self.assertEqual(driver._portal_open_task_count(), 1)
+
+    def test_portal_task_count_skips_pickups_another_rider_is_delivering(self):
+        shipment = self._shipment()
+        other = self.env['logistics.delivery.executive'].create({
+            'name': 'Delivering Rider',
+            'mobile': '9000004444',
+            'is_delivery': True,
+        })
+        shipment.with_context(allow_shipment_state_write=True).write({
+            'state': 'out_for_delivery',
+            'custodian_type': 'de',
+            'custodian_de_id': other.id,
+            'delivery_executive_id': other.id,
+        })
+        self.assertEqual(shipment.pickup_executive_id, self.executive)
+        self.assertEqual(self.executive._portal_open_task_count(), 0)
+        self.assertEqual(other._portal_open_task_count(), 1)
 
     def test_hub_rider_rows_are_own_network_custody_and_cash(self):
         koz_pin = self._pin('kozhikode')
