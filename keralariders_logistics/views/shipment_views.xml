@@ -296,10 +296,10 @@
                             groups="keralariders_logistics.group_logistics_admin"
                             confirm="Deliver this shipment through the KeralaXpress hub network instead of India Post? The reserved barcode will be voided and charges revert to the weight slab table."/>
                     <button name="action_request_return" type="object" string="Request Return (Free)"
-                            invisible="state != 'delivered' and not (state == 'delivery_failed' and custodian_type == 'hub' and delivery_fail_count &gt;= 1)"
+                            invisible="state != 'delivered'"
                             groups="keralariders_logistics.group_logistics_admin"
                             class="btn-warning"
-                            confirm="Start free return: pickup from customer → hubs → seller? (From Delivery Failed at hub, customer pickup is skipped.) No wallet deduction."/>
+                            confirm="Start free return: pickup from customer, then hubs, then the seller? The delivery charge is not deducted for this return."/>
                     <button name="action_hub_return_to_previous_hub" type="object" string="Return to Previous Hub"
                             invisible="state != 'delivery_failed' or custodian_type != 'hub' or delivery_fail_count &lt; 1 or is_return_journey"
                             groups="keralariders_logistics.group_logistics_admin,keralariders_logistics.group_logistics_hub_manager"
@@ -309,7 +309,7 @@
                             invisible="state != 'delivery_failed' or custodian_type != 'hub' or delivery_fail_count &lt; 1 or is_return_journey"
                             groups="keralariders_logistics.group_logistics_admin,keralariders_logistics.group_logistics_hub_manager"
                             class="btn-warning"
-                            confirm="Start free return to seller? Customer pickup will be skipped."/>
+                            confirm="Final return to the seller? KeralaXpress COD is deducted and the delivery charge is credited back to the recharge wallet. This does not run again."/>
                     <button name="action_mark_picked" type="object" string="Mark Picked"
                             invisible="state not in ('pickup_requested', 'order_added', 'return_requested')"
                             groups="keralariders_logistics.group_logistics_admin,keralariders_logistics.group_logistics_executive"
@@ -540,7 +540,8 @@
                                     <field name="indiapost_booking_in_progress" invisible="1"/>
                                     <field name="indiapost_article_number"/>
                                     <field name="indiapost_article_type"
-                                           readonly="indiapost_article_number != False"/>
+                                           readonly="indiapost_article_number"
+                                           force_save="1"/>
                                     <field name="indiapost_product_code"/>
                                     <field name="indiapost_shape"/>
                                     <field name="indiapost_barcode_id"/>

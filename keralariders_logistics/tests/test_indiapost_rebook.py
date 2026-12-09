@@ -4,6 +4,10 @@ The HTTP client is mocked the same way as the autobook tests: nothing here
 calls India Post or consumes a live article number.
 """
 
+from unittest.mock import patch
+
+import psycopg2.errors
+
 from odoo import fields as odoo_fields
 from odoo.exceptions import AccessError, UserError
 from odoo.tests import TransactionCase, tagged
@@ -363,3 +367,120 @@ class TestIndiapostRebook(IndiapostHermeticMixin, TransactionCase):
         self.assertEqual(allocated.state, 'reserved')
         self.assertEqual(created.state, 'void')
         self.assertEqual(void_barcode.state, 'void')
+
+    def _fail_with_503(self, client, *args, **kwargs):
+        response = self._ip_stub_call(client, *args, **kwargs)
+        payload = getattr(response, 'payload', None)
+        if not isinstance(payload, dict) or not payload.get('valid_articles'):
+            return response
+        valid = payload['valid_articles']
+        payload['valid_articles'] = []
+        payload['error_articles'] = [{
+            'index': 0,
+            'barcode_no': valid[0].get('barcode_no'),
+            'errors': [
+                'Contract validation failed: Request failed with status code 503',
+            ],
+        }]
+        return response
+
+    def test_503_keeps_the_shipment_for_the_autobook_cron(self):
+        shipment = self._new_shipment()
+        self._booked_then_cancelled(shipment)
+        self.wallet.invalidate_recordset(['balance'])
+        balance_after_cancel = self.wallet.balance
+        charge = abs(self._cancel_credits(shipment).amount)
+
+        with self._ip_patch_call(side_effect=self._fail_with_503):
+            shipment.action_indiapost_rebook()
+
+        self.assertEqual(shipment.state, 'pickup_requested')
+        self.assertEqual(shipment.indiapost_booking_state, 'error')
+        self.assertFalse(shipment.indiapost_article_number)
+        self.assertIn('503', shipment.indiapost_booking_error or '')
+        barcode = shipment.indiapost_barcode_id
+        self.assertTrue(barcode)
+        self.assertEqual(barcode.state, 'rejected')
+        self.assertEqual(barcode.shipment_id, shipment)
+        self.assertEqual(len(self._shipping_debits(shipment)), 2)
+        self.wallet.invalidate_recordset(['balance'])
+        self.assertAlmostEqual(
+            self.wallet.balance, balance_after_cancel - charge, places=2)
+
+        with self._ip_patch_call() as mocked:
+            done = self.env['logistics.order'].cron_indiapost_autobook(
+                order_ids=[shipment.order_id.id])
+        self.assertGreaterEqual(done, 1)
+        self.assertTrue(mocked.called)
+        self.assertEqual(shipment.indiapost_booking_state, 'booked')
+        self.assertEqual(shipment.indiapost_article_number, barcode.barcode)
+        self.assertEqual(len(self._shipping_debits(shipment)), 2)
+        self.wallet.invalidate_recordset(['balance'])
+        self.assertAlmostEqual(
+            self.wallet.balance, balance_after_cancel - charge, places=2)
+
+    def test_cron_rebooks_a_503_cancel_and_skips_a_data_error(self):
+        outage = self._new_shipment()
+        self._booked_then_cancelled(outage)
+        outage.sudo().write({
+            'indiapost_booking_state': 'error',
+            'indiapost_booking_error': False,
+        })
+        self.env['logistics.indiapost.log'].sudo().create({
+            'endpoint': '/process-articles/1',
+            'method': 'POST',
+            'operation': 'booking',
+            'http_status': 200,
+            'success': True,
+            'request_body': (
+                '{\n  "articles": [\n    {\n'
+                '      "bulk_reference": "%s"\n    }\n  ]\n}'
+            ) % outage.name,
+            'response_body': (
+                '{"error_articles": [{"errors": '
+                '["Contract validation failed: Request failed with status code 503"]}]}'
+            ),
+        })
+        permanent = self._new_shipment()
+        self._booked_then_cancelled(permanent)
+        permanent.sudo().write({
+            'indiapost_booking_state': 'error',
+            'indiapost_booking_error': (
+                'Customer mobile must be a 10-digit Indian mobile number'
+            ),
+        })
+        self.wallet.invalidate_recordset(['balance'])
+        balance = self.wallet.balance
+
+        with self._ip_patch_call() as mocked:
+            self.env['logistics.order'].cron_indiapost_autobook(
+                order_ids=[self.order.id])
+
+        self.assertTrue(mocked.called)
+        self.assertEqual(outage.state, 'pickup_requested')
+        self.assertEqual(outage.indiapost_booking_state, 'booked')
+        self.assertTrue(outage.indiapost_article_number)
+        self.assertEqual(permanent.state, 'cancelled')
+        self.assertFalse(permanent.indiapost_article_number)
+        self.wallet.invalidate_recordset(['balance'])
+        self.assertLess(self.wallet.balance, balance)
+
+    def test_a_barcode_collision_stays_a_retryable_database_error(self):
+        shipment = self._new_shipment()
+        self._booked_then_cancelled(shipment)
+
+        def allocate_boom(range_model, *args, **kwargs):
+            raise psycopg2.errors.SerializationFailure(
+                'could not serialize access due to concurrent update')
+
+        def exists_boom(records):
+            raise psycopg2.errors.InFailedSqlTransaction(
+                'current transaction is aborted, commands ignored until '
+                'end of transaction block')
+
+        Range = type(self.env['logistics.indiapost.barcode.range'])
+        Shipment = type(shipment)
+        with patch.object(Range, 'allocate', allocate_boom), \
+                patch.object(Shipment, 'exists', exists_boom):
+            with self.assertRaises(psycopg2.errors.SerializationFailure):
+                shipment.action_indiapost_rebook()

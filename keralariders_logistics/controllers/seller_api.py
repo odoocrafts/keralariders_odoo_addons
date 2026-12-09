@@ -832,6 +832,12 @@ class SellerApiController(http.Controller):
                     'Shipment not found or not eligible for return.',
                     status=409,
                 )
+            if shipment.fulfilment_method == 'indiapost':
+                return self._err(
+                    'not_eligible',
+                    'Returns are not available for India Post shipments.',
+                    status=409,
+                )
             shipment.sudo().action_request_return()
             return self._ok({
                 **self._shipment_data(shipment, include_events=True),

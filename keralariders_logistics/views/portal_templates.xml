@@ -737,11 +737,25 @@
                                     <span class="text-muted"> — current delivery slip</span>
                                 </label>
                             </div>
-                            <div class="form-check">
+                            <div class="form-check mb-2">
                                 <input class="form-check-input" type="radio" name="paper" id="kxPrintPaper100x150" value="100x150"/>
                                 <label class="form-check-label" for="kxPrintPaper100x150">
-                                    <strong>100 × 150 mm</strong>
-                                    <span class="text-muted"> — thermal shipping label</span>
+                                    <strong>100 × 150 mm landscape</strong>
+                                    <span class="text-muted"> — wide thermal label</span>
+                                </label>
+                            </div>
+                            <div class="form-check mb-2">
+                                <input class="form-check-input" type="radio" name="paper" id="kxPrintPaper100x150Portrait" value="100x150-portrait"/>
+                                <label class="form-check-label" for="kxPrintPaper100x150Portrait">
+                                    <strong>100 × 150 mm portrait</strong>
+                                    <span class="text-muted"> — tall thermal label</span>
+                                </label>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input" type="radio" name="paper" id="kxPrintPaper100x150Classic" value="100x150-classic"/>
+                                <label class="form-check-label" for="kxPrintPaper100x150Classic">
+                                    <strong>100 × 150 mm classic</strong>
+                                    <span class="text-muted"> — earlier label, with sort code, barcode and QR</span>
                                 </label>
                             </div>
                         </div>
@@ -919,7 +933,10 @@
             </t>
             
             <t t-if="not shipments">
-                <p class="alert alert-info">You don't have any shipments yet.</p>
+                <p t-if="search" class="alert alert-info">
+                    No shipments match "<t t-esc="search"/>".
+                </p>
+                <p t-else="" class="alert alert-info">You don't have any shipments yet.</p>
             </t>
             <t t-if="shipments" t-call="portal.portal_table">
                 <thead>
@@ -1009,13 +1026,13 @@
                                         </button>
                                     </form>
                                 </t>
-                                <t t-if="shipment.state == 'delivered' or (shipment.state == 'delivery_failed' and shipment.custodian_type == 'hub' and shipment.delivery_fail_count &gt;= 1 and not shipment.is_return_journey)">
+                                <t t-if="not shipment.is_indiapost and shipment.state == 'delivered' and not shipment.is_return_journey">
                                     <form action="/my/shipments/request_return" method="post" style="display:inline;"
                                           title="Free return through hubs back to you. No wallet charge.">
                                         <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
                                         <input type="hidden" name="shipment_id" t-att-value="shipment.id"/>
                                         <button type="submit" class="btn btn-sm btn-warning"
-                                                onclick="return confirm('Request a FREE return? From Delivered: pickup from customer. From Delivery Failed at hub: customer pickup is skipped. No wallet deduction.');">
+                                                onclick="return confirm('Request a free return? The parcel is picked up from the customer and brought back through the hubs. A delivery failure is not a return; the hub marks that.');">
                                             Request Return (Free)
                                         </button>
                                     </form>
@@ -1435,11 +1452,6 @@
                                             </div>
                                         </t>
                                     </div>
-                                    <p class="text-muted small mb-0 mt-1">
-                                        Below 500 g, Speed Post is priced and booked as Business
-                                        Parcel (normal parcel). From 500 g up, Speed Post stays
-                                        Speed Post.
-                                    </p>
                                 </div>
                                 <div class="row">
                                     <div class="col-4 mb-3">
@@ -1488,8 +1500,7 @@
                                     weight and must measure at least
                                     <t t-esc="parcel_min_length_cm"/> x
                                     <t t-esc="parcel_min_breadth_cm"/> x 1 cm at every weight.
-                                    Below 500 g, a Speed Post selection is priced and booked as
-                                    Business Parcel (normal parcel). Pad small items or India Post
+                                    Pad small items or India Post
                                     will refuse them. Length + breadth + height must stay within
                                     <t t-esc="max_total_dimension_cm"/> cm.
                                 </div>
@@ -1553,7 +1564,7 @@
 
                     function articleType() {
                         var checked = form.querySelector('input[name="indiapost_article_type"]:checked');
-                        return (checked && checked.value) || 'SP';
+                        return (checked && checked.value) || 'BP';
                     }
 
                     function num(id) {
@@ -1599,8 +1610,11 @@
 
                     ['total_weight', 'length_cm', 'breadth_cm', 'height_cm'].forEach(function (id) {
                         var el = document.getElementById(id);
-                        if (el) { el.addEventListener('input', review); }
+                        if (el) {
+                            el.addEventListener('input', review);
+                        }
                     });
+                    review();
                     form.querySelectorAll('input[name="indiapost_article_type"]').forEach(function (el) {
                         el.addEventListener('change', review);
                     });
@@ -1855,11 +1869,6 @@
                                                     </div>
                                                 </t>
                                             </div>
-                                            <p class="text-muted small mb-0 mt-1">
-                                                Below 500 g, Speed Post is priced as Business Parcel
-                                                (normal parcel). From 500 g up, Speed Post stays
-                                                Speed Post.
-                                            </p>
                                         </div>
                                         <div class="row">
                                             <div class="col-md-6 mb-3">
@@ -1910,10 +1919,8 @@
                                         <div class="alert alert-info py-2" role="alert" id="kx_calc_help_sp">
                                             <i class="fa fa-info-circle me-1"/>
                                             Speed Post prices on whichever is greater: the actual
-                                            weight or length x breadth x height / 5. Below 500 g,
-                                            a Speed Post selection is priced and booked as Business
-                                            Parcel (normal parcel). From 500 g up, Speed Post stays
-                                            Speed Post inland parcel (not a document). Parcels must
+                                            weight or length x breadth x height / 5.
+                                            Parcels must
                                             measure at least 14 x 9 x 1 cm, and length + breadth +
                                             height must not exceed 300 cm.
                                         </div>

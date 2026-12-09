@@ -249,6 +249,39 @@ class TestDeliveryChargeIntegrity(TransactionCase):
         ])
         self.assertEqual(len(debits), 1)
 
+    def test_a_pickup_that_fails_midway_does_not_keep_the_debit(self):
+        """A rate error after the first debit must not leave that debit behind.
+
+        The portal catches the error and returns a page, which commits the
+        request. The pickup therefore has to undo its own charges.
+        """
+        order = self.env['logistics.order'].create({'seller_id': self.seller.id})
+        first = self._new_shipment(order_id=order.id, state='order_added')
+        second = self._new_shipment(order_id=order.id, state='order_added')
+        opening = self.wallet.balance
+        origin = type(second)._kx_post_delivery_charge_debit
+
+        def debit(records):
+            if second in records:
+                raise UserError(
+                    'The rate could not be fetched. Nothing has been charged.'
+                )
+            return origin(records)
+
+        type(second)._kx_post_delivery_charge_debit = debit
+        try:
+            with self.assertRaises(UserError):
+                order.action_request_pickup()
+        finally:
+            type(second)._kx_post_delivery_charge_debit = origin
+
+        self.assertFalse(first.wallet_transaction_id)
+        self.assertFalse(second.wallet_transaction_id)
+        self.assertEqual(order.state, 'draft')
+        self.assertEqual(first.state, 'order_added')
+        self.wallet.invalidate_recordset(['balance'])
+        self.assertAlmostEqual(self.wallet.balance, opening, places=2)
+
     def test_public_api_user_request_pickup_debits_once(self):
         """POST /api/v1/seller/* runs as the public user, then sudo().
 

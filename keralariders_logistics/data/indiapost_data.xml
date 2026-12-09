@@ -63,7 +63,8 @@ env['logistics.indiapost.log'].gc_logs(days=90)</field>
         </record>
 
         <!-- Pickup HTTP returns after wallet debit. This cron books anything
-             the post-commit thread missed (process restart, thread error). -->
+             the post-commit thread missed, and a recent cancel whose last
+             failure was India Post being down and which still has no ARN. -->
         <record id="cron_indiapost_autobook" model="ir.cron">
             <field name="name">India Post: book pending pickup shipments</field>
             <field name="model_id" ref="model_logistics_order"/>

@@ -7,8 +7,8 @@ Post. Quotes are therefore cached on
 dimensions, VAS flags) for a configurable number of minutes.
 
 Speed Post is priced on ``/v1/speed-post/tariffs`` with
-``product-code=SP_INLAND_PARCEL`` (from 500 g inclusive; lighter Speed Post
-selections are redirected to Business Parcel). Business Parcel is a
+``product-code=SP_INLAND_PARCEL`` (above 500 g; Speed Post at 500 g or
+below is redirected to Business Parcel). Business Parcel is a
 different table: production answers on ``/v1/business-parcel-tariff/calculate``
 with ``product-code=BP``, and the Speed Post path still returns HTTP 422
 "No matching domestic speed post tariff found … product: BUSINESS_PARCEL".
@@ -337,12 +337,12 @@ class IndiapostTariff(models.AbstractModel):
     def _ip_tariff_product_code(self, article_type=ipc.ARTICLE_TYPE_SPEED_POST):
         """``product-code`` query value for the tariff GET.
 
-        Speed Post (500 g and above after any light-weight redirect): request
+        Speed Post (above 500 g after any light-weight redirect): request
         inland parcel so India Post does not auto-classify as
         ``SP_INLAND_DOC``. Booking still sends ``article_type=SP`` with
         ``shape_of_article=NROL``.
 
-        Business Parcel (including Speed Post redirected below 500 g) stays
+        Business Parcel (including Speed Post at 500 g or below) stays
         ``BP`` on ``/v1/business-parcel-tariff/calculate``.
         """
         if article_type == ipc.ARTICLE_TYPE_BUSINESS_PARCEL:
@@ -420,7 +420,7 @@ class IndiapostTariff(models.AbstractModel):
         actual_g = int(weight_g) if weight_g else ipc.kg_to_grams(weight_kg)
         if actual_g < 1:
             raise ValidationError(_('Enter a weight greater than zero.'))
-        # Light Speed Post (< 500 g) becomes Business Parcel here so calculator,
+        # Light Speed Post (500 g or below) becomes Business Parcel here so calculator,
         # portal create, bulk, seller API and booking all share one rule.
         article_type = ipc.resolve_article_type(article_type, actual_g)
         length = ipc.cm_to_int(length_cm)

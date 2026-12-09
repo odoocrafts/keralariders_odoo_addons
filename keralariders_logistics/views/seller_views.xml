@@ -4,9 +4,11 @@
         <field name="name">logistics.seller.list</field>
         <field name="model">logistics.seller</field>
         <field name="arch" type="xml">
-            <list string="Sellers">
+            <list string="Sellers" default_order="shipments_count desc, orders_count desc, name, id">
                 <field name="partner_id" column_invisible="1"/>
                 <field name="name"/>
+                <field name="shipments_count"/>
+                <field name="orders_count"/>
                 <field name="email"/>
                 <field name="phone"/>
                 <field name="city"/>
@@ -190,6 +192,7 @@
         <field name="model">logistics.seller</field>
         <field name="arch" type="xml">
             <kanban class="o_kanban_mobile"
+                    default_order="shipments_count desc, orders_count desc, name, id"
                     records_draggable="0">
 
                 <field name="name"/>

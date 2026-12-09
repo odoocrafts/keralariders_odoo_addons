@@ -41,6 +41,8 @@ class Seller(models.Model):
     _name = 'logistics.seller'
     _description = 'Seller/Vendor'
     _inherit = ['mail.thread', 'mail.activity.mixin','avatar.mixin']
+    # Busiest seller first. Counts ignore drafts, matching the badges.
+    _order = 'shipments_count desc, orders_count desc, name, id'
 
     # Update image of partner_id too
     @api.onchange('image_1920')
@@ -455,9 +457,13 @@ class Seller(models.Model):
         }
 
     order_ids = fields.One2many('logistics.order', 'seller_id', string="Orders")
-    orders_count = fields.Integer(compute="_compute_orders_shipment_count")
+    orders_count = fields.Integer(
+        compute="_compute_orders_shipment_count", store=True, index=True,
+    )
     shipment_ids = fields.One2many('logistics.shipment', 'seller_id', string="Shipments")
-    shipments_count = fields.Integer(compute="_compute_orders_shipment_count")
+    shipments_count = fields.Integer(
+        compute="_compute_orders_shipment_count", store=True, index=True,
+    )
 
     @api.depends('order_ids.state', 'shipment_ids.state', 'shipment_ids.order_id.state')
     def _compute_orders_shipment_count(self):

@@ -17,7 +17,9 @@ class AwbPrintWizard(models.TransientModel):
     paper_size = fields.Selection(
         [
             ('a4', 'A4'),
-            ('100x150', '100 × 150 mm'),
+            ('100x150', '100 × 150 mm landscape'),
+            ('100x150-portrait', '100 × 150 mm portrait'),
+            ('100x150-classic', '100 × 150 mm classic'),
         ],
         string='Paper size',
         required=True,

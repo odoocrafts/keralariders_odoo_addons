@@ -145,29 +145,54 @@ class Order(models.Model):
 
     def action_request_pickup(self):
         for order in self:
-            self.env.cr.execute(
-                'SELECT id FROM logistics_order WHERE id = %s FOR UPDATE',
-                (order.id,),
-            )
-            order.invalidate_recordset(['state'])
-            if order.state != 'draft':
-                raise UserError("Only draft orders can request pickup.")
-                
-            for shipment in order.shipment_ids:
-                # Booking debit, not the manual Deduct from Wallet button.
-                # Set here so a staff RPC cannot pass a context flag into
-                # action_add_wallet_transaction and skip the group check.
-                shipment._kx_post_delivery_charge_debit()
-                # Ensure pickup DE / pickup leg assignment (wallet unchanged).
-                # India Post collects from the seller itself, so those get no
-                # KeralaXpress pickup executive and no pickup leg assignment.
-                shipment._needs_keralaxpress_pickup()._auto_assign_pickup_executive()
-            
-            # Update all shipments
-            order.shipment_ids.with_context(allow_shipment_state_write=True).write({
-                'state': 'pickup_requested',
-                'pickup_requested_on': fields.Datetime.now()
-            })
+            # The portal catches a pricing error and still returns a page, so
+            # Odoo would commit debits already posted. A failed pickup must
+            # leave the wallet and the draft exactly as they were.
+            with self.env.cr.savepoint():
+                order._kx_request_pickup_once()
+
+    def _kx_request_pickup_once(self):
+        self.ensure_one()
+        self.env.cr.execute(
+            'SELECT id FROM logistics_order WHERE id = %s FOR UPDATE',
+            (self.id,),
+        )
+        self.invalidate_recordset(['state'])
+        if self.state != 'draft':
+            raise UserError("Only draft orders can request pickup.")
+
+        shipments = self.shipment_ids
+        # Refresh every price before the first debit. A quote that cannot be
+        # fetched stops here, while the wallet is still untouched.
+        shipments._kx_prepare_delivery_charge_debit()
+        pending = shipments.filtered(lambda shipment: not shipment.wallet_transaction_id)
+        if pending:
+            seller = self.seller_id
+            wallet = seller.wallet_ids[:1] if seller else self.env['logistics.wallet']
+            if not seller or not wallet:
+                raise UserError("Seller must be set before adding Wallet Transaction!")
+            total = sum(shipment._delivery_charge_to_bill() for shipment in pending)
+            total = pending[:1]._round_charge(total)
+            if wallet.balance < total:
+                raise UserError(
+                    "Insufficient balance available in your Wallet. Current "
+                    "balance is %s. This pickup needs %s. Please recharge "
+                    "before proceeding."
+                    % (
+                        wallet.currency_id.format(wallet.balance),
+                        wallet.currency_id.format(total),
+                    )
+                )
+        for shipment in pending:
+            # Booking debit, not the manual Deduct from Wallet button.
+            shipment._kx_post_delivery_charge_debit()
+        # India Post collects from the seller itself, so those get no
+        # KeralaXpress pickup executive and no pickup leg assignment.
+        shipments._needs_keralaxpress_pickup()._auto_assign_pickup_executive()
+        shipments.with_context(allow_shipment_state_write=True).write({
+            'state': 'pickup_requested',
+            'pickup_requested_on': fields.Datetime.now(),
+        })
 
     def action_mark_picked_up(self):
         for order in self:

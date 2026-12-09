@@ -126,7 +126,8 @@ class TestPortalPrintReady(IndiapostHermeticMixin, HttpCase):
 
         self.assertIn('checked', self._radio(form.text, 'BP'))
         self.assertNotIn('checked', self._radio(form.text, 'SP'))
-        self.assertIn('Below 500 g', form.text)
+        self.assertNotIn('disabled', self._radio(form.text, 'SP'))
+        self.assertNotIn('only Business Parcel can be booked', form.text)
 
         select = self._state_select(form.text)
         self.assertIn('selected', self._state_option(select, self.kerala))

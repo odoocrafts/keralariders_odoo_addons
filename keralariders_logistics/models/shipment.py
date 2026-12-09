@@ -284,7 +284,10 @@ class Shipment(models.Model):
     def _awb_indiapost_barcode_img_src(self):
         self.ensure_one()
         article = (self.indiapost_article_number or '').strip()
-        return self._awb_barcode_png_data_uri('Code128', article)
+        png = self._awb_scan_code128_png(article)
+        if not png:
+            return self._awb_barcode_png_data_uri('Code128', article)
+        return 'data:image/png;base64,%s' % base64.b64encode(png).decode()
 
     def _awb_indiapost_customer_id(self):
         """India Post contract customer id printed on shipping labels.
@@ -312,13 +315,36 @@ class Shipment(models.Model):
     AWB_REPORT_XMLID_100x150 = (
         'keralariders_logistics.action_report_shipment_100x150'
     )
+    AWB_REPORT_XMLID_100x150_PORTRAIT = (
+        'keralariders_logistics.action_report_shipment_100x150_portrait'
+    )
+    AWB_REPORT_XMLID_100x150_CLASSIC = (
+        'keralariders_logistics.action_report_shipment_100x150_classic'
+    )
 
     @classmethod
     def _awb_report_xmlid_for_paper(cls, paper=None):
-        """Map a portal/wizard paper choice to the Print AWB report xmlid."""
+        """Map a portal/wizard paper choice to the Print AWB report xmlid.
+
+        ``100x150`` stays the landscape sheet. Portrait and classic are
+        separate tokens so existing links keep printing landscape.
+        """
         value = (paper or 'a4').strip().lower().replace('×', 'x')
         value = value.replace(' ', '')
-        if value in ('100x150', '4x6', '4x6in', '4x6"'):
+        if value in (
+            '100x150-classic', '100x150c', '100x150classic',
+            'classic', '4x6-classic',
+        ):
+            return cls.AWB_REPORT_XMLID_100x150_CLASSIC
+        if value in (
+            '100x150-portrait', '100x150p', '100x150portrait',
+            'portrait', '4x6-portrait', '4x6p',
+        ):
+            return cls.AWB_REPORT_XMLID_100x150_PORTRAIT
+        if value in (
+            '100x150', '100x150-landscape', '100x150l', '100x150landscape',
+            'landscape', '4x6', '4x6in', '4x6"', '4x6-landscape',
+        ):
             return cls.AWB_REPORT_XMLID_100x150
         return cls.AWB_REPORT_XMLID_A4
 
@@ -337,7 +363,7 @@ class Shipment(models.Model):
         return 'data:image/png;base64,%s' % base64.b64encode(png).decode()
 
     def _awb_wide_code128_png(self, value):
-        """Code128 PNG about 7.5 times as wide as it is tall."""
+        """KX AWB Code128 with bars tall enough for a handheld scanner."""
         value = (value or '').strip()
         if not value:
             return b''
@@ -345,16 +371,13 @@ class Shipment(models.Model):
             from io import BytesIO
             import barcode
             from barcode.writer import ImageWriter
-            modules = 11 * (len(value) + 3) + 13
-            module_width = 0.25
-            quiet = 1.5
-            symbol_width = modules * module_width + quiet * 2
             buf = BytesIO()
             barcode.get('code128', value, writer=ImageWriter()).write(buf, {
-                'module_width': module_width,
-                'module_height': symbol_width / 18,
-                'quiet_zone': quiet,
+                'module_width': 0.30,
+                'module_height': 12.0,
+                'quiet_zone': 2.5,
                 'write_text': False,
+                'font_size': 0,
                 'format': 'PNG',
                 'dpi': 300,
             })
@@ -449,9 +472,8 @@ class Shipment(models.Model):
     def _awb_label_top_barcode_img_src(self):
         """Scannable Code128 for the 100×150 India Post article (or KX AWB).
 
-        The shared renderer returns a short image. Stretching it to the cell
-        makes a reader miss the bars, so this one is drawn wide enough to
-        sit at the portrait size on both sheets.
+        Drawn at India Post sticker proportions and printed 1:1. Scaling a
+        short image down to the cell makes the same scanner miss the bars.
         """
         self.ensure_one()
         value = self._awb_label_top_barcode_value()
@@ -461,7 +483,13 @@ class Shipment(models.Model):
         return 'data:image/png;base64,%s' % base64.b64encode(png).decode()
 
     def _awb_scan_code128_png(self, value):
-        """Code128 with a quiet zone and bars tall enough to scan at 58 mm wide."""
+        """Code128 about 56 mm wide with 14 mm bars.
+
+        India Post's pre-printed stickers are about 62 × 22 mm and need bars
+        at least 9 mm tall plus a quiet zone. A 13-character article at
+        0.30 mm modules is ~56 mm including quiet zone, so every label can
+        print it without squeezing the bars.
+        """
         value = (value or '').strip()
         if not value:
             return b''
@@ -471,8 +499,8 @@ class Shipment(models.Model):
             from barcode.writer import ImageWriter
             buf = BytesIO()
             barcode.get('code128', value, writer=ImageWriter()).write(buf, {
-                'module_width': 0.33,
-                'module_height': 8.0,
+                'module_width': 0.30,
+                'module_height': 14.0,
                 'quiet_zone': 2.5,
                 'write_text': False,
                 'font_size': 0,
@@ -499,7 +527,11 @@ class Shipment(models.Model):
         return 'KX'
 
     def _awb_label_service_name(self):
-        """Service line under the mark, e.g. SPEED POST or KERALAXPRESS."""
+        """Service line the seller chose, e.g. SPEED POST or KERALAXPRESS.
+
+        At 500 g or below the barcode is still a Business Parcel article number.
+        The printed name stays the selection stored on the shipment.
+        """
         self.ensure_one()
         if self.fulfilment_method == 'indiapost':
             selection = self._fields['indiapost_article_type'].selection
@@ -1428,17 +1460,52 @@ class Shipment(models.Model):
         leg = self.active_leg_id
         if not leg or leg.state in ('done', 'skipped'):
             leg = self._get_next_actionable_leg()
-        if not leg or leg.state not in ('planned', 'assigned'):
+        # A delivery or hub transfer can be marked in progress while the
+        # parcel is still on the hub shelf. That is still waiting to be taken.
+        hub_held = self.custodian_type == 'hub' and bool(self.current_hub_id)
+        claimable = ('planned', 'assigned')
+        if hub_held and leg and leg.operation_type in ('delivery', 'hub_transfer'):
+            claimable = ('planned', 'assigned', 'in_progress')
+        if not leg or leg.state not in claimable:
             return self.env['logistics.shipment.estimated.route']
         if not leg.assigned_de_id:
             return leg
         if de and leg.assigned_de_id == de:
             return leg
-        # Already assigned to someone else — not claimable
+        # The previous rider never took the parcel out of the hub.
+        if hub_held and leg.operation_type in ('delivery', 'hub_transfer'):
+            return leg
         return self.env['logistics.shipment.estimated.route']
+
+    def _kx_close_legs_already_at_hub(self):
+        """Close inbound legs the parcel has already finished.
+
+        Pickup stays the active leg until the hub scans the AWB. Receiving
+        at the destination hub used to complete only that pickup, then
+        leave the hub-transfer planned even though the parcel was already
+        there. The destination hub then tried to assign a driver, and the
+        delivery executive had no Take Custody action.
+        """
+        for shipment in self:
+            if shipment.custodian_type != 'hub' or not shipment.current_hub_id:
+                continue
+            hub = shipment.current_hub_id
+            for leg in shipment.estimated_route_ids.sorted('sequence'):
+                if leg.state not in ('planned', 'assigned', 'in_progress'):
+                    continue
+                arrived = leg.operation_type == 'pickup' or (
+                    leg.operation_type == 'hub_transfer' and leg.to_hub_id == hub
+                )
+                if not arrived:
+                    break
+                leg.write({
+                    'state': 'done',
+                    'completed_at': leg.completed_at or fields.Datetime.now(),
+                })
 
     def _sync_active_leg(self):
         """Point active_leg_id at the next actionable leg (or False)."""
+        self._kx_close_legs_already_at_hub()
         for shipment in self:
             next_leg = shipment._get_next_actionable_leg()
             if shipment.active_leg_id != next_leg:
@@ -1668,10 +1735,17 @@ class Shipment(models.Model):
                 _("Delivery executive %s is not eligible for %s legs.")
                 % (de.name, leg.operation_type)
             )
+        hub_still_holds = self.custodian_type == 'hub' and bool(self.current_hub_id)
+        waiting_at_hub = (
+            hub_still_holds
+            and leg.state == 'in_progress'
+            and leg.operation_type in ('delivery', 'hub_transfer')
+        )
         if (
             leg.assigned_de_id
             and leg.assigned_de_id != de
             and leg.state not in ('planned', 'assigned')
+            and not waiting_at_hub
         ):
             raise UserError(
                 _("Leg '%s' is already assigned to %s.")
@@ -1716,6 +1790,7 @@ class Shipment(models.Model):
     def can_de_self_assign(self, de):
         """Whether DE may claim this shipment via QR/self-assign at a hub."""
         self.ensure_one()
+        self._sync_active_leg()
         if not de or not de.active:
             return False
         if self.custodian_type != 'hub' or not self.current_hub_id:
@@ -1769,22 +1844,16 @@ class Shipment(models.Model):
         seller. Rebuilds estimated route with swapped hubs so existing hub
         receive/dispatch/self-assign custody actions apply.
 
-        Also allowed from ``delivery_failed`` when the package is already in hub
-        custody (after ≥1 failed delivery attempt) — skips customer pickup.
+        A delivery failure is not this return. The hub marks Return to seller
+        when the parcel will not be tried again, and that is what moves the
+        KeralaXpress COD and the delivery charge.
         """
         for shipment in self:
-            if (
-                shipment.state == 'delivery_failed'
-                and shipment.custodian_type == 'hub'
-                and shipment.delivery_fail_count >= 1
-            ):
-                shipment.action_hub_return_to_seller()
-                continue
             if shipment.state != 'delivered':
                 raise UserError(
-                    _("Shipment %s can only request return when Delivered "
-                      "(or Delivery Failed at hub after a failed attempt). "
-                      "Current state: %s.")
+                    _("Shipment %s can only request return when Delivered. "
+                      "A delivery failure stays with the hub until it marks "
+                      "Return to seller. Current state: %s.")
                     % (shipment.name, shipment.state)
                 )
             if shipment.is_return_journey:
@@ -2840,6 +2909,8 @@ class Shipment(models.Model):
 
         Remarks are mandatory. Package stays with the DE and must be scanned
         back into hub inventory (Receive AWB) while remaining ``delivery_failed``.
+        This is a temporary miss. It does not debit COD or refund the
+        delivery charge. The hub's Return to seller does that.
         """
         remarks = (delivery_remarks or note or '').strip()
         if not remarks:
@@ -2893,8 +2964,6 @@ class Shipment(models.Model):
                 'active_leg_id': delivery_leg.id if delivery_leg else False,
             })
             shipment._notify_delivery_failed()
-            if shipment.fulfilment_method != 'indiapost':
-                shipment._kx_reverse_customer_cancel()
         return True
 
     def _get_logistics_admin_users(self):
@@ -3088,8 +3157,10 @@ class Shipment(models.Model):
     def action_hub_return_to_seller(self, note=None):
         """Hub: after ≥1 failure, start the return to the seller (package already at hub).
 
-        Starting the return does not move money. Rebuilds reverse route,
-        skips customer pickup, keeps hub custody.
+        For a KeralaXpress parcel this is the final return: pending COD is
+        debited once and the delivery charge still held is credited back to
+        the recharge wallet once. India Post is not settled here. Rebuilds
+        the reverse route, skips customer pickup, and keeps hub custody.
         """
         for shipment in self:
             shipment._assert_hub_failed_returnable()
@@ -3144,6 +3215,8 @@ class Shipment(models.Model):
                 'route_locked': True,
             })
             shipment._sync_active_leg()
+            if shipment.fulfilment_method != 'indiapost':
+                shipment._kx_reverse_customer_cancel()
         return True
 
     def can_skip_hub_local_delivery(self, de=None):
@@ -3795,6 +3868,10 @@ class Shipment(models.Model):
             ))
         return self._kx_post_delivery_charge_debit()
 
+    def _kx_prepare_delivery_charge_debit(self):
+        """Refresh anything the debit is about to bill. Does not move money."""
+        return True
+
     def _kx_post_delivery_charge_debit(self):
         """Debit this shipment's delivery charge from the seller wallet.
 
@@ -3935,6 +4012,64 @@ class Shipment(models.Model):
         })
         self.env['logistics.wallet'].browse(wallet.id).invalidate_recordset()
 
+    def _kx_reverse_premature_failure_refund(self):
+        """Take back a delivery-charge refund that a temporary failure posted.
+
+        Uses the same reference as a later successful delivery, so a retry
+        that is then delivered does not debit the charge a second time.
+        """
+        self.ensure_one()
+        lines = self._kx_shipment_wallet_lines()
+        refunded = 0.0
+        recharged = 0.0
+        for line in lines:
+            ref = line.reference or ''
+            if ref.startswith('KX-CANCEL-CHARGE:'):
+                refunded += line.amount or 0.0
+            elif ref.startswith('KX-CANCEL-RECHARGE:'):
+                recharged += line.amount or 0.0
+        amount = self._round_charge(refunded + recharged)
+        if amount <= 0.0:
+            return
+        wallet = lines[:1].wallet_id or self.seller_id.wallet_ids[:1]
+        if not wallet:
+            return
+        self.env['logistics.wallet.transaction'].sudo().create({
+            'wallet_id': wallet.id,
+            'amount': -amount,
+            'transaction_date': fields.Date.context_today(self),
+            'shipment_id': self.id,
+            'order_id': self.order_id.id if self.order_id else False,
+            'reference': 'KX-CANCEL-RECHARGE:%s' % self.id,
+            'description': _(
+                'Delivery charge refund reversed on %s. Delivery failed is '
+                'not a final return.'
+            ) % (self.name or ''),
+        })
+        self.env['logistics.wallet'].browse(wallet.id).invalidate_recordset()
+
+    def _kx_correct_premature_delivery_failed_money(self):
+        """Undo KeralaXpress money posted while a parcel is still delivery-failed.
+
+        Those returns and delivery-charge refunds belong on the hub's final
+        Return to seller. India Post transfers are not in this set. Womyt's
+        pending COD is then brought to the agreed balance.
+        """
+        Transfer = self.env['logistics.account.transfer'].sudo()
+        returns = Transfer.search([
+            ('transfer_type', '=', 'cod_return'),
+            ('state', '=', 'posted'),
+            ('shipment_id.fulfilment_method', '=', 'own_network'),
+            ('shipment_id.state', '=', 'delivery_failed'),
+            ('shipment_id.is_return_journey', '=', False),
+        ])
+        shipments = returns.shipment_id
+        if returns:
+            returns.write({'state': 'cancelled'})
+        for shipment in shipments:
+            shipment._kx_reverse_premature_failure_refund()
+        Transfer._kx_post_womyt_cod_balance_target()
+
     def _kx_recharge_refunded_delivery_charge(self):
         """Take the cancel refund back when a failed delivery is then delivered."""
         self.ensure_one()
@@ -3969,8 +4104,10 @@ class Shipment(models.Model):
     def _kx_reverse_customer_cancel(self):
         """Debit the COD advance and return the delivery charge.
 
-        Customer-did-not-accept and Cancel Shipment both use this. India
-        Post is not handled here. A repeat does not move the money twice.
+        Used when a shipment is cancelled, and when the hub marks a failed
+        KeralaXpress parcel Return to seller. A temporary delivery failure
+        does not call this. India Post is not handled here. A repeat does
+        not move the money twice.
         """
         self.ensure_one()
         if self.fulfilment_method == 'indiapost':

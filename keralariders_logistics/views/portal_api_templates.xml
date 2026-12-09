@@ -82,7 +82,7 @@
                     <ul class="mb-0">
                         <li>The wallet is prepaid. It is debited when you <strong>request pickup</strong> (<code>book: true</code> on create, or <code>POST .../pickup</code>), not when the parcel is delivered.</li>
                         <li>If the wallet balance is too low, the API returns <code>insufficient_wallet</code> and no AWB is booked.</li>
-                        <li>Returns are free — requesting a return does not debit the wallet.</li>
+                        <li>Hub-network returns are free — requesting a return does not debit the wallet. India Post shipments cannot be returned from the portal or this API.</li>
                         <li>Charge, carrier, hub and delivery-executive fields cannot be set by the API. KeralaXpress prices the parcel with the same calculator as the portal.</li>
                         <li>Required to create a shipment: customer name, phone, address, destination pincode, weight (kg), item description. COD also needs an order / COD amount.</li>
                         <li>Sellers can cancel an India Post booking before the pickup agent scans the ARN; the shipping charge is credited back to the wallet. After a scan, cancel is refused.</li>
@@ -216,7 +216,7 @@ X-Api-Secret: YOUR_API_SECRET</pre>
 
                     <hr/>
                     <h5>POST /api/v1/seller/shipments/{awb}/return</h5>
-                    <p>Same eligibility as the portal (delivered, or delivery-failed at hub). Free — no wallet debit.</p>
+                    <p>KeralaXpress hub-network shipments only (delivered, or delivery-failed at hub). Not available for India Post. Free — no wallet debit.</p>
                     <p class="mb-1"><strong>Example</strong></p>
                     <pre class="bg-light border rounded p-2"><t t-esc="examples.get('return')"/></pre>
                 </div>

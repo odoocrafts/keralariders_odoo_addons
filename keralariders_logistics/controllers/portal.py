@@ -1,4 +1,5 @@
 import logging
+import re
 import time
 import uuid
 from datetime import timedelta
@@ -275,6 +276,37 @@ class LogisticsPortal(CustomerPortal):
             request.session['success'] = "Your transaction will be manually verified from the backend. Please wait for verification."
         return request.redirect('/my/wallet')
 
+    def _portal_name_phone_search(self, kw):
+        """The seller's search text, limited so a pasted paragraph cannot run."""
+        return (kw.get('search') or '').strip()[:80]
+
+    def _portal_name_phone_domain(self, term, on_orders=False):
+        """Match a reference, a person's name, or a phone on the seller's rows.
+
+        One box covers both. A phone typed with spaces, dashes or a +91
+        prefix still matches the 10 digits stored on the shipment.
+        """
+        term = (term or '').strip()
+        if not term:
+            return []
+        prefix = 'shipment_ids.' if on_orders else ''
+        leaves = [(prefix + 'name', 'ilike', term)]
+        if on_orders:
+            leaves.append(('name', 'ilike', term))
+        else:
+            leaves.append(('order_id.name', 'ilike', term))
+        for field_name in ('shipping_to_name', 'shipping_from_name'):
+            leaves.append((prefix + field_name, 'ilike', term))
+        phone_terms = []
+        digits = re.sub(r'\D', '', term)
+        for candidate in (term, digits, digits[-10:] if len(digits) > 10 else ''):
+            if candidate and candidate not in phone_terms:
+                phone_terms.append(candidate)
+        for field_name in ('shipping_to_mobile', 'shipping_from_phone'):
+            for phone_term in phone_terms:
+                leaves.append((prefix + field_name, 'ilike', phone_term))
+        return ['|'] * (len(leaves) - 1) + leaves
+
     @http.route(['/my/shipments', '/my/shipments/page/<int:page>'], type='http', auth="user", website=True)
     def portal_my_shipments(self, page=1, date_begin=None, date_end=None, sortby=None, **kw):
         partner = request.env.user.partner_id
@@ -283,20 +315,31 @@ class LogisticsPortal(CustomerPortal):
             return request.redirect('/my')
             
         Shipment = request.env['logistics.shipment']
+        search = self._portal_name_phone_search(kw)
         domain = [('seller_id', '=', seller.id)]
+        domain += self._portal_name_phone_domain(search)
         
         searchbar_sortings = {
             'date': {'label': _('Newest'), 'order': 'create_date desc, id desc'},
             'name': {'label': _('Reference'), 'order': 'name'},
         }
-        if not sortby:
+        searchbar_inputs = {
+            'name_phone': {
+                'input': 'name_phone',
+                'label': _('Name or phone number'),
+            },
+        }
+        if not sortby or sortby not in searchbar_sortings:
             sortby = 'date'
         order = searchbar_sortings[sortby]['order']
 
         shipment_count = Shipment.search_count(domain)
         pager = portal_pager(
             url="/my/shipments",
-            url_args={'date_begin': date_begin, 'date_end': date_end, 'sortby': sortby},
+            url_args={
+                'date_begin': date_begin, 'date_end': date_end,
+                'sortby': sortby, 'search': search, 'search_in': 'name_phone',
+            },
             total=shipment_count,
             page=page,
             step=self._items_per_page
@@ -310,6 +353,9 @@ class LogisticsPortal(CustomerPortal):
             'pager': pager,
             'default_url': '/my/shipments',
             'searchbar_sortings': searchbar_sortings,
+            'searchbar_inputs': searchbar_inputs,
+            'search_in': 'name_phone',
+            'search': search,
             'sortby': sortby,
             'error': request.session.pop('error', None),
             'success': request.session.pop('success', None),
@@ -404,7 +450,7 @@ class LogisticsPortal(CustomerPortal):
         sellers fall through to the office cache / pincode-search on a miss.
         The web form still offers a Kerala district dropdown as a soft
         fallback when ``require_known_pincode`` is off; unknown pins fail the
-        order flow the same way a CSV row does when it is on.
+        order flow the same way a spreadsheet row does when it is on.
         """
         def _optional_int(key):
             raw = post.get(key)
@@ -551,7 +597,7 @@ class LogisticsPortal(CustomerPortal):
 
     @staticmethod
     def _shipment_package_vals(post, seller, prefix=''):
-        """Dimension and pickup values from a portal form or CSV row.
+        """Dimension and pickup values from a portal form or spreadsheet row.
 
         Dimensions are mandatory for India Post sellers: the carrier prices on
         volume and refuses parcels below 14 x 9 cm outright, so a shipment
@@ -688,18 +734,87 @@ class LogisticsPortal(CustomerPortal):
         return _('India Post charge: %s.') % shipment.currency_id.format(
             shipment.delivery_charges_total)
             
-    @http.route(['/my/shipments/bulk_upload/template'], type='http', auth="user", website=True)
-    def portal_my_shipments_bulk_upload_template(self, **kw):
-        import csv
+    @staticmethod
+    def _bulk_cell_text(value):
+        """Cell text for a bulk row.
+
+        Excel stores phones and pincodes as numbers. A whole number must come
+        back as ``682001``, not ``682001.0``, or the pincode lookup misses.
+        """
+        import re
+
+        if value in (None, False) or isinstance(value, bool):
+            return ''
+        if isinstance(value, float):
+            if value.is_integer():
+                return str(int(value))
+            return ('%s' % value).strip()
+        if isinstance(value, int):
+            return str(value)
+        text = str(value).strip()
+        if re.fullmatch(r'\d+\.0+', text):
+            return text.split('.', 1)[0]
+        return text
+
+    @classmethod
+    def _bulk_workbook_rows(cls, raw):
+        """Data rows from the first sheet as ``(excel_row_number, header_dict)``."""
         import io
 
-        seller = request.env['logistics.seller'].sudo().search(
-            [('partner_id', '=', request.env.user.partner_id.id)], limit=1)
-        uses_indiapost = seller._ip_uses_indiapost() if seller else True
+        if not raw:
+            raise UserError(_("Upload the Excel template (.xlsx)."))
+        try:
+            import openpyxl
+        except ImportError as exc:
+            raise UserError(_(
+                "Reading this spreadsheet needs the Python package openpyxl."
+            )) from exc
+        try:
+            workbook = openpyxl.load_workbook(
+                io.BytesIO(raw), data_only=True, read_only=True)
+        except Exception as exc:
+            raise UserError(_(
+                "Could not read this file as an Excel workbook (.xlsx). "
+                "In Excel choose Save As and pick Excel Workbook (*.xlsx)."
+            )) from exc
+        try:
+            sheet = workbook.worksheets[0] if workbook.worksheets else None
+            if sheet is None:
+                raise UserError(_("The workbook has no sheet."))
+            headers = None
+            parsed = []
+            for excel_row, values in enumerate(sheet.iter_rows(values_only=True), start=1):
+                cells = [cls._bulk_cell_text(value) for value in (values or ())]
+                if headers is None:
+                    if not any(cells):
+                        continue
+                    headers = cells
+                    continue
+                if not any(cells):
+                    continue
+                row = {}
+                for index, header in enumerate(headers):
+                    if not header:
+                        continue
+                    row[header] = cells[index] if index < len(cells) else ''
+                parsed.append((excel_row, row))
+            if headers is None:
+                raise UserError(_(
+                    "The spreadsheet has no header row. Download the template "
+                    "and keep the first row."
+                ))
+            return parsed
+        finally:
+            workbook.close()
 
-        output = io.StringIO()
-        writer = csv.writer(output)
-        # Columns marked * / (mandatory) must be filled; upload accepts both marked and plain headers.
+    def _bulk_upload_template_xlsx(self, uses_indiapost):
+        """Filled-in sample workbook. Phone and pincode columns stay text."""
+        import io
+
+        import openpyxl
+        from openpyxl.styles import Alignment, Font
+        from openpyxl.utils import get_column_letter
+
         headers = [
             'Customer Name*',
             'Phone Number* (mandatory)',
@@ -713,37 +828,76 @@ class LogisticsPortal(CustomerPortal):
         # Dimensions are only mandatory for India Post sellers, but they are
         # offered to everyone so a seller moving between carriers does not have
         # to change their spreadsheet.
-        dimension_headers = [
+        headers += [
             'Length (cm)*' if uses_indiapost else 'Length (cm)',
             'Breadth (cm)*' if uses_indiapost else 'Breadth (cm)',
             'Height (cm)*' if uses_indiapost else 'Height (cm)',
             'Sale point',
         ]
-        writer.writerow(headers + dimension_headers)
-
-        # Add sample rows to help the user
-        writer.writerow(['John Doe', '9876543210', '123 Main St, Apt 4B', '682001',
-                         '1.5', 'Electronics', 'prepaid', '0', '30', '20', '15'])
-        writer.writerow(['Jane Smith', '9988776655', '456 Market Road', '695001',
-                         '2.0', 'Clothing', 'cod', '1500', '25', '18', '10'])
+        samples = [
+            ['John Doe', '9876543210', '123 Main St, Apt 4B', '682001',
+             1.5, 'Electronics', 'prepaid', 0, 30, 20, 15, ''],
+            ['Jane Smith', '9988776655', '456 Market Road', '695001',
+             2.0, 'Clothing', 'cod', 1500, 25, 18, 10, ''],
+        ]
+        workbook = openpyxl.Workbook()
+        sheet = workbook.active
+        sheet.title = 'Shipments'
+        sheet.append(headers)
+        for cell in sheet[1]:
+            cell.font = Font(bold=True)
+        for sample in samples:
+            sheet.append(sample)
+        # Pre-format the columns sellers type into, so a phone or pincode is
+        # stored as text instead of a number Excel may round or suffix with .0.
+        for excel_row in range(2, 501):
+            sheet.cell(excel_row, 2).number_format = '@'
+            sheet.cell(excel_row, 4).number_format = '@'
+        sheet.auto_filter.ref = 'A1:%s1' % get_column_letter(len(headers))
+        sheet.freeze_panes = 'A2'
+        widths = {
+            1: 22, 2: 28, 3: 36, 4: 22, 5: 14, 6: 22, 7: 28, 8: 18,
+            9: 14, 10: 16, 11: 14, 12: 16,
+        }
+        for index, width in widths.items():
+            sheet.column_dimensions[get_column_letter(index)].width = width
+        notes = workbook.create_sheet('Notes')
+        notes['A1'] = 'How to fill this sheet'
+        notes['A1'].font = Font(bold=True)
+        notes['A1'].alignment = Alignment(wrap_text=True)
+        note_lines = [
+            'Fill the Shipments sheet. Do not rename the header row.',
+            'Phone Number, Address, and Pincode are required on every row.',
+            'Payment Type is prepaid or cod. A blank payment is treated as prepaid.',
+            'Save this file as Excel Workbook (.xlsx). Do not save it as CSV.',
+        ]
         if uses_indiapost:
-            writer.writerow([])
-            writer.writerow([
+            note_lines.append(
                 'India Post prices on size as well as weight. Parcels must '
                 'measure at least 14 cm x 9 cm at every weight, and length + '
                 'breadth + height must not exceed 300 cm. Pad small items out '
                 'to at least 14 x 9 x 1 cm or they cannot be shipped at all. '
-                'Speed Post vs Business Parcel is chosen on the upload form, '
-                'not in this CSV: that choice applies to every row.'
-            ])
+                'Speed Post vs Business Parcel is chosen on the upload form '
+                'and printed on the label.'
+            )
+        for offset, line in enumerate(note_lines, start=3):
+            notes.cell(offset, 1, line)
+        notes.column_dimensions['A'].width = 110
+        output = io.BytesIO()
+        workbook.save(output)
+        return output.getvalue()
 
-        csv_content = output.getvalue()
-
+    @http.route(['/my/shipments/bulk_upload/template'], type='http', auth="user", website=True)
+    def portal_my_shipments_bulk_upload_template(self, **kw):
+        seller = request.env['logistics.seller'].sudo().search(
+            [('partner_id', '=', request.env.user.partner_id.id)], limit=1)
+        uses_indiapost = seller._ip_uses_indiapost() if seller else True
+        content = self._bulk_upload_template_xlsx(uses_indiapost)
         headers = [
-            ('Content-Type', 'text/csv'),
-            ('Content-Disposition', 'attachment; filename="Shipments_Bulk_Upload_Template.csv"'),
+            ('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
+            ('Content-Disposition', 'attachment; filename="Shipments_Bulk_Upload_Template.xlsx"'),
         ]
-        return request.make_response(csv_content, headers=headers)
+        return request.make_response(content, headers=headers)
 
     @http.route(['/my/orders', '/my/orders/page/<int:page>'], type='http', auth="user", website=True)
     def portal_my_orders(self, page=1, date_begin=None, date_end=None, sortby=None, **kw):
@@ -758,16 +912,24 @@ class LogisticsPortal(CustomerPortal):
         carrier = seller._ip_fulfilment_method()
         if carrier not in ('own_network', 'indiapost'):
             carrier = 'indiapost'
+        search = self._portal_name_phone_search(kw)
         domain = [
             ('seller_id', '=', seller.id),
             ('shipment_ids.fulfilment_method', '=', carrier),
         ]
+        domain += self._portal_name_phone_domain(search, on_orders=True)
         
         searchbar_sortings = {
             'date': {'label': _('Newest'), 'order': 'create_date desc, id desc'},
             'name': {'label': _('Reference'), 'order': 'name'},
         }
-        if not sortby:
+        searchbar_inputs = {
+            'name_phone': {
+                'input': 'name_phone',
+                'label': _('Name or phone number'),
+            },
+        }
+        if not sortby or sortby not in searchbar_sortings:
             sortby = 'date'
         order = searchbar_sortings[sortby]['order']
 
@@ -776,7 +938,7 @@ class LogisticsPortal(CustomerPortal):
             url="/my/orders",
             url_args={
                 'date_begin': date_begin, 'date_end': date_end,
-                'sortby': sortby,
+                'sortby': sortby, 'search': search, 'search_in': 'name_phone',
             },
             total=order_count,
             page=page,
@@ -791,6 +953,9 @@ class LogisticsPortal(CustomerPortal):
             'pager': pager,
             'default_url': '/my/orders',
             'searchbar_sortings': searchbar_sortings,
+            'searchbar_inputs': searchbar_inputs,
+            'search_in': 'name_phone',
+            'search': search,
             'sortby': sortby,
             'error': request.session.pop('error', None),
             'success': request.session.pop('success', None),
@@ -1055,9 +1220,9 @@ class LogisticsPortal(CustomerPortal):
             )
             return request.redirect('/my/orders')
 
-        csv_file = post.get('csv_file')
+        excel_file = post.get('excel_file')
         pickup_date = post.get('pickup_date')
-        if not csv_file or not pickup_date:
+        if not excel_file or not pickup_date:
             request.session['error'] = "Missing file or pickup date."
             return request.redirect('/my/orders/new')
 
@@ -1070,11 +1235,9 @@ class LogisticsPortal(CustomerPortal):
 
         order = None
         try:
-            import csv
-            import io
             import re
-            
-            def _csv_cell(row, *aliases):
+
+            def _sheet_cell(row, *aliases):
                 """Read a cell by exact or normalized header (strips * / (mandatory))."""
                 for alias in aliases:
                     val = row.get(alias)
@@ -1090,28 +1253,33 @@ class LogisticsPortal(CustomerPortal):
                     if val is not None and str(val).strip() != '':
                         return str(val).strip()
                 return ''
-            
-            file_content = csv_file.read().decode('utf-8')
-            csv_reader = csv.DictReader(io.StringIO(file_content))
-            
+
+            upload_name = (getattr(excel_file, 'filename', None) or '').lower()
+            if upload_name.endswith('.csv'):
+                raise UserError(_(
+                    "Upload an Excel workbook (.xlsx), not a CSV. In Excel "
+                    "choose Save As and pick Excel Workbook (*.xlsx)."
+                ))
+            sheet_rows = self._bulk_workbook_rows(excel_file.read())
+
             success_count = 0
             failed_count = 0
             failure_reasons = []
-            
+
             order = request.env['logistics.order'].sudo().create({
                 'seller_id': seller.id,
                 'pickup_date': pickup_date,
             })
-            
-            for row_num, row in enumerate(csv_reader, start=2):
-                customer_name = _csv_cell(row, 'Customer Name*', 'Customer Name')
-                phone = _csv_cell(row, 'Phone Number* (mandatory)', 'Phone Number*', 'Phone Number')
-                address = _csv_cell(row, 'Address* (mandatory)', 'Address*', 'Address')
-                pincode = _csv_cell(row, 'Pincode* (mandatory)', 'Pincode*', 'Pincode')
-                weight_str = _csv_cell(row, 'Weight (kg)*', 'Weight (kg)')
-                description = _csv_cell(row, 'Item Description*', 'Item Description')
-                payment_type = (_csv_cell(row, 'Payment Type (prepaid/cod)') or '').strip().lower()
-                order_value_str = _csv_cell(row, 'Total Order Value') or '0'
+
+            for row_num, row in sheet_rows:
+                customer_name = _sheet_cell(row, 'Customer Name*', 'Customer Name')
+                phone = _sheet_cell(row, 'Phone Number* (mandatory)', 'Phone Number*', 'Phone Number')
+                address = _sheet_cell(row, 'Address* (mandatory)', 'Address*', 'Address')
+                pincode = _sheet_cell(row, 'Pincode* (mandatory)', 'Pincode*', 'Pincode')
+                weight_str = _sheet_cell(row, 'Weight (kg)*', 'Weight (kg)')
+                description = _sheet_cell(row, 'Item Description*', 'Item Description')
+                payment_type = (_sheet_cell(row, 'Payment Type (prepaid/cod)') or '').strip().lower()
+                order_value_str = _sheet_cell(row, 'Total Order Value') or '0'
 
                 missing_fields = []
                 if not customer_name:
@@ -1177,9 +1345,9 @@ class LogisticsPortal(CustomerPortal):
                     # receive the field, and _shipment_package_vals ignores it
                     # unless the seller actually uses India Post.
                     package_vals = self._shipment_package_vals({
-                        'length_cm': _csv_cell(row, 'Length (cm)*', 'Length (cm)'),
-                        'breadth_cm': _csv_cell(row, 'Breadth (cm)*', 'Breadth (cm)'),
-                        'height_cm': _csv_cell(row, 'Height (cm)*', 'Height (cm)'),
+                        'length_cm': _sheet_cell(row, 'Length (cm)*', 'Length (cm)'),
+                        'breadth_cm': _sheet_cell(row, 'Breadth (cm)*', 'Breadth (cm)'),
+                        'height_cm': _sheet_cell(row, 'Height (cm)*', 'Height (cm)'),
                         'indiapost_pickup_date': pickup_date,
                         'indiapost_article_type': post.get(
                             'indiapost_article_type'),
@@ -1193,7 +1361,7 @@ class LogisticsPortal(CustomerPortal):
 
                 try:
                     sale_point = Shipment._sale_point_from_name(
-                        seller, _csv_cell(row, 'Sale point', 'Sale Point', 'Salepoint'),
+                        seller, _sheet_cell(row, 'Sale point', 'Sale Point', 'Salepoint'),
                     )
                     row_from = Shipment._shipping_from_vals_for_seller(seller, sale_point)
                 except UserError as exc:
@@ -1268,11 +1436,6 @@ class LogisticsPortal(CustomerPortal):
                 order.sudo().unlink()
             request.session['error'] = e.args[0] if e.args else str(e)
             return request.redirect('/my/orders/new')
-        except UnicodeDecodeError:
-            if order and not order.shipment_ids:
-                order.sudo().unlink()
-            request.session['error'] = "Error reading file. Please ensure it is a valid CSV file saved with UTF-8 encoding."
-            return request.redirect('/my/orders/new')
         except Exception as e:
             if order and not order.shipment_ids:
                 order.sudo().unlink()
@@ -1281,7 +1444,7 @@ class LogisticsPortal(CustomerPortal):
             if 'shipping_from_zip' in err or 'not-null' in err.lower() or 'NotNullViolation' in type(e).__name__:
                 request.session['error'] = "Update seller pickup pincode before uploading"
             else:
-                request.session['error'] = "Error processing file. Please check your CSV and try again."
+                request.session['error'] = "Error processing file. Please check your Excel file and try again."
             return request.redirect('/my/orders/new')
 
     @staticmethod
@@ -1496,7 +1659,11 @@ class LogisticsPortal(CustomerPortal):
         this HTTP handler must return without waiting on CEPT.
         """
         try:
-            order.sudo().action_request_pickup()
+            # action_request_pickup also rolls its own savepoint back. This
+            # one covers that method raising after the portal has already
+            # decided to answer with a redirect instead of an error page.
+            with request.env.cr.savepoint():
+                order.sudo().action_request_pickup()
             request.session['success'] = (
                 f"Pickup requested successfully for Order {order.name}. "
                 f"{order.total_charges} deducted from wallet."
@@ -1835,26 +2002,33 @@ class LogisticsPortal(CustomerPortal):
         shipment = request.env['logistics.shipment'].search([
             ('id', '=', shipment_id),
             ('seller_id', '=', seller.id),
-            '|',
-            ('state', '=', 'delivered'),
-            '&', '&', '&',
-            ('state', '=', 'delivery_failed'),
-            ('custodian_type', '=', 'hub'),
-            ('delivery_fail_count', '>=', 1),
-            ('is_return_journey', '=', False),
         ], limit=1)
-        
+
         if not shipment:
             request.session['error'] = "Shipment not found or not eligible for return."
             return request.redirect('/my/shipments')
-            
+        if shipment.is_indiapost:
+            request.session['error'] = _(
+                "Returns are not available for India Post shipments."
+            )
+            return request.redirect('/my/shipments')
+        if shipment.state == 'delivery_failed':
+            request.session['error'] = _(
+                "A delivery failure is not a return. The hub marks Return to "
+                "seller when the parcel will not be delivered."
+            )
+            return request.redirect('/my/shipments')
+        if shipment.state != 'delivered' or shipment.is_return_journey:
+            request.session['error'] = "Shipment not found or not eligible for return."
+            return request.redirect('/my/shipments')
+
         try:
-            # Free reverse journey: customer pickup → hubs → seller (no wallet debit)
-            # From delivery_failed at hub, customer pickup is skipped.
+            # Free reverse journey: customer pickup → hubs → seller.
+            # Money for a KeralaXpress COD return moves when that return
+            # reaches the seller, not when it is requested.
             shipment.sudo().action_request_return()
             request.session['success'] = (
-                f"Free return requested for {shipment.name}. "
-                f"No wallet deduction."
+                f"Free return requested for {shipment.name}."
             )
         except UserError as e:
             request.session['error'] = str(e)
@@ -2028,6 +2202,17 @@ class LogisticsPortal(CustomerPortal):
         )
         if not quote.get('ok'):
             return None, quote.get('error')
+        # The tariff is the product that will be booked. The badge keeps the
+        # service the seller selected, which is also what the label prints.
+        selected = self._ip_article_type_from_post(post)
+        labels = dict(
+            request.env['logistics.shipment']
+            ._fields['indiapost_article_type'].selection
+        )
+        shown = labels.get(selected) or quote.get('article_type_label')
+        quote = dict(quote)
+        quote['article_type_label'] = shown
+        quote['product_code'] = shown
         return quote, None
 
     def _calculator_quote_slabs(self, post, seller):
@@ -2282,6 +2467,14 @@ class LogisticsPortal(CustomerPortal):
             shipment.action_de_self_assign(
                 executive, scanned_code=code or shipment.name)
             return 'claimed'
+        if shipment.custodian_type == 'hub' and shipment.state in (
+            'at_source_hub', 'at_destination_hub', 'picked', 'in_transit',
+            'delivery_failed',
+        ):
+            raise UserError(_(
+                "You cannot take custody of %(awb)s while it is waiting at "
+                "the hub (status: %(state)s)."
+            ) % {'awb': shipment.name or code, 'state': shipment.state or ''})
         reason = shipment._kx_validate_pickup_scan(executive)
         raise UserError(reason or _(
             "You cannot take custody of %s."
@@ -3024,8 +3217,9 @@ class LogisticsPortal(CustomerPortal):
         try:
             shipment.action_hub_return_to_seller()
             request.session['success'] = (
-                f"Started free return to seller for {shipment.name}. "
-                f"Assign a DE for the next hop."
+                f"Final return to seller started for {shipment.name}. "
+                f"COD is deducted and the delivery charge is back on the "
+                f"recharge wallet. Assign a DE for the next hop."
             )
         except UserError as e:
             request.session['error'] = str(e)

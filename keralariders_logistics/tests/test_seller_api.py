@@ -483,6 +483,41 @@ class TestSellerApiHttp(IndiapostHermeticMixin, HttpCase):
         self.assertAlmostEqual(self.wallet.balance, opening, places=2)
         self.assertTrue(shipment.is_return_journey)
 
+    def test_indiapost_return_is_refused(self):
+        seller = self.env['logistics.seller'].create({
+            'name': 'API IP Return Seller',
+            'zip': '682001',
+        })
+        seller.write({'fulfilment_method': 'indiapost'})
+        cred, secret = self.env['logistics.seller.api.credential'].generate_for_seller(seller)
+        order = self.env['logistics.order'].create({'seller_id': seller.id})
+        shipment = self.env['logistics.shipment'].create({
+            'order_id': order.id,
+            'seller_id': seller.id,
+            'shipping_to_name': 'IP Return',
+            'shipping_to_address': '12 Test Road',
+            'shipping_to_zip': '695001',
+            'shipping_to_mobile': '9876543210',
+            'item_description': 'Clothes',
+            'total_weight': 0.4,
+            'length_cm': 20,
+            'breadth_cm': 15,
+            'height_cm': 2,
+        })
+        shipment.sudo().with_context(allow_shipment_state_write=True).write({
+            'state': 'delivered',
+        })
+        response = self._post(
+            '/api/v1/seller/shipments/%s/return' % shipment.name,
+            key=cred.api_key,
+            secret=secret,
+        )
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(self._json(response)['error']['code'], 'not_eligible')
+        self.assertIn('India Post', self._json(response)['error']['message'])
+        self.env.invalidate_all()
+        self.assertFalse(shipment.is_return_journey)
+
     def test_portal_api_page_is_seller_only(self):
         self.authenticate(self.portal_login, self.portal_login)
         page = self.url_open('/my/api')

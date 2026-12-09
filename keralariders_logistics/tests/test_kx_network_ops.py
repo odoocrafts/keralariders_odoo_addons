@@ -270,34 +270,67 @@ class TestKxNetworkOps(IndiapostHermeticMixin, TransactionCase):
             ('reference', '=', 'KX-CANCEL-CHARGE:%s' % shipment.id),
         ]), 1)
 
-    def test_customer_cancel_on_delivery_failure_reverses_cod_and_shipping(self):
+    def test_delivery_failure_waits_for_the_hub_return_to_move_money(self):
         shipment = self._shipment(cod_amount=320.0, total_order_value=320.0)
         self._charge_wallet(shipment, 48.0)
         shipment.action_mark_picked()
+        Transfer = self.env['logistics.account.transfer']
         shipment.with_context(allow_shipment_state_write=True).write({
             'state': 'out_for_delivery',
         })
         shipment.action_mark_delivery_failed(
-            delivery_remarks='Customer cancelled the order. No cash.')
+            delivery_remarks='Customer was not available.')
         self.assertEqual(shipment.state, 'delivery_failed')
+        self.assertFalse(self._transfers(shipment, 'cod_return'))
+        self.assertAlmostEqual(
+            Transfer.get_seller_cod_pending_balance(self.seller), 320.0, places=2)
+        self.assertAlmostEqual(self.wallet.balance, 452.0, places=2)
+
+        hub = (
+            shipment.source_hub_id
+            or shipment.destination_hub_id
+            or shipment.get_preferred_portal_drop_hub()
+        )
+        self.assertTrue(hub)
+        shipment.write({
+            'custodian_type': 'hub',
+            'current_hub_id': hub.id,
+        })
+        shipment.action_hub_return_to_seller()
+        self.assertTrue(shipment.is_return_journey)
         self.assertEqual(len(self._transfers(shipment, 'cod_return')), 1)
         self.assertAlmostEqual(
-            self.env['logistics.account.transfer'].get_seller_cod_pending_balance(self.seller),
-            0.0, places=2)
+            Transfer.get_seller_cod_pending_balance(self.seller), 0.0, places=2)
+        refund = self.env['logistics.wallet.transaction'].search([
+            ('shipment_id', '=', shipment.id),
+            ('reference', '=', 'KX-CANCEL-CHARGE:%s' % shipment.id),
+        ])
+        self.assertEqual(len(refund), 1)
         self.assertAlmostEqual(self.wallet.balance, 500.0, places=2)
-        shipment._kx_reverse_customer_cancel()
+        with self.assertRaises(UserError):
+            shipment.action_hub_return_to_seller()
         self.assertEqual(len(self._transfers(shipment, 'cod_return')), 1)
         self.assertAlmostEqual(self.wallet.balance, 500.0, places=2)
 
+    def test_a_failure_return_already_posted_is_taken_back(self):
+        shipment = self._shipment(cod_amount=320.0, total_order_value=320.0)
+        self._charge_wallet(shipment, 48.0)
+        shipment.action_mark_picked()
+        shipment._kx_reverse_customer_cancel()
+        self.assertEqual(len(self._transfers(shipment, 'cod_return')), 1)
+        self.assertAlmostEqual(self.wallet.balance, 500.0, places=2)
         shipment.with_context(allow_shipment_state_write=True).write({
-            'state': 'out_for_delivery',
+            'state': 'delivery_failed',
         })
-        shipment.action_mark_delivered()
-        self.assertEqual(shipment.state, 'delivered')
-        self.assertFalse(self._transfers(shipment, 'cod_return'))
+        self.env['logistics.shipment']._kx_correct_premature_delivery_failed_money()
+        returned = self._transfers(shipment, 'cod_return')
+        self.assertEqual(len(returned), 1)
+        self.assertEqual(returned.state, 'cancelled')
         self.assertAlmostEqual(
             self.env['logistics.account.transfer'].get_seller_cod_pending_balance(self.seller),
             320.0, places=2)
+        self.assertAlmostEqual(self.wallet.balance, 452.0, places=2)
+        self.env['logistics.shipment']._kx_correct_premature_delivery_failed_money()
         self.assertAlmostEqual(self.wallet.balance, 452.0, places=2)
 
     def test_hub_receive_from_the_seller_credits_cod_once(self):
@@ -350,6 +383,45 @@ class TestKxNetworkOps(IndiapostHermeticMixin, TransactionCase):
         })
         self.assertTrue(shipment.can_de_self_assign(rider))
         shipment.action_assign_delivery_executive(rider)
+
+    def test_a_rider_can_take_a_delivery_that_never_left_the_hub(self):
+        mal = self.env.ref('keralariders_logistics.hub_malappuram')
+        shipment = self._shipment(
+            cod_amount=180.0,
+            total_order_value=180.0,
+            shipping_to_zip=self._pin('malappuram'),
+        )
+        shipment.write({'shipping_from_zip': self._pin('ernakulam')})
+        shipment.action_mark_picked()
+        shipment.action_hub_receive(hub=mal)
+        self.assertEqual(shipment.state, 'at_destination_hub')
+        self.assertEqual(shipment.custodian_type, 'hub')
+        delivery = shipment.active_leg_id
+        self.assertEqual(delivery.operation_type, 'delivery')
+        delivery.write({
+            'state': 'in_progress',
+            'assigned_de_id': self.executive.id,
+        })
+        pickup_only = self.env['logistics.delivery.executive'].create({
+            'name': 'Pickup Only',
+            'mobile': '9000007771',
+            'is_pickup': True,
+            'is_delivery': False,
+            'is_driver': False,
+        })
+        self.assertFalse(shipment.can_de_self_assign(pickup_only))
+        rider = self.env['logistics.delivery.executive'].create({
+            'name': 'Hub Delivery Rider',
+            'mobile': '9000007772',
+            'is_pickup': False,
+            'is_delivery': True,
+            'is_driver': False,
+        })
+        self.assertTrue(shipment.can_de_self_assign(rider))
+        shipment.action_de_self_assign(rider, scanned_code=shipment.name)
+        self.assertEqual(shipment.state, 'out_for_delivery')
+        self.assertEqual(shipment.custodian_type, 'de')
+        self.assertEqual(shipment.custodian_de_id, rider)
 
     def test_wrong_hub_scan_of_a_kozhikode_parcel_writes_no_wallet_line(self):
         koz = self.env.ref('keralariders_logistics.hub_kozhikode')

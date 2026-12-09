@@ -120,7 +120,7 @@
                             <tr>
                                 <td colspan="2" style="border: 2px solid black; padding: 2px; text-align: center;">
                                     <div style="margin: 0 auto; display: inline-block;" class="mt-2">
-                                        <img t-att-src="o._awb_kx_barcode_img_src()" style="width: 330px; height: 70px; margin: 0 auto; display: block;" alt="AWB Barcode"/>
+                                        <img t-att-src="o._awb_kx_barcode_img_src()" style="width: auto; max-width: 80mm; height: auto; max-height: 16mm; margin: 0 auto; display: block;" alt="AWB Barcode"/>
                                     </div>
                                     <h6>
                                         <strong>AWB# <span t-field="o.name"/></strong>
@@ -140,7 +140,9 @@
         </t>
     </template>
 
-    <!-- India Post fulfilment: one-page waybill. No KeralaXpress AWB barcode/QR. -->
+    <!-- India Post fulfilment: one-page waybill. The barcode is the article
+         number once booked, otherwise the KeralaXpress AWB, same as the
+         100×150 labels. -->
     <template id="report_shipment_document_indiapost">
         <t t-call="web.basic_layout">
                     <t t-set="seller_addr" t-value="o._awb_seller_address()"/>
@@ -162,7 +164,6 @@
                         </table>
                         <table style="width: 100%; border-collapse: collapse; border: 2px solid black;">
 
-                            <t t-if="o.indiapost_article_number">
                             <tr>
                                 <td class="awb-indiapost-sort" style="width: 22%; border: 2px solid black; padding: 8px; text-align: center; vertical-align: middle;">
                                     <div t-if="ip_sort"
@@ -173,32 +174,29 @@
                                     <div style="font-size: 22px; font-weight: 900; margin-top: 8px;" t-field="o.shipping_to_zip"/>
                                 </td>
                                 <td style="width: 53%; border: 2px solid black; padding: 8px; text-align: center; vertical-align: middle;">
-                                    <img t-att-src="o._awb_indiapost_barcode_img_src()"
+                                    <img t-att-src="o._awb_label_top_barcode_img_src()"
                                          class="awb-indiapost-barcode"
-                                         style="width: 100%; max-width: 360px; height: 60px; margin: 0 auto; display: block;"
-                                         alt="India Post Article Barcode"/>
+                                         style="width: 56mm; max-width: 100%; height: auto; max-height: 16mm; margin: 0 auto; display: block;"
+                                         alt="Shipping Barcode"/>
                                     <div class="awb-indiapost-article" style="font-size: 13px; font-weight: 700; margin-top: 4px;">
-                                        <span t-esc="o.indiapost_article_number"/>
-                                        <t t-if="o.indiapost_article_type">
-                                            — <span t-field="o.indiapost_article_type"/>
+                                        <t t-if="o.indiapost_article_number">
+                                            <span t-esc="o.indiapost_article_number"/>
+                                            <t t-if="o.indiapost_article_type">
+                                                — <span t-field="o.indiapost_article_type"/>
+                                            </t>
                                         </t>
+                                        <t t-else="">AWB <span t-field="o.name"/></t>
                                     </div>
                                     <div t-if="o._awb_indiapost_customer_id()" class="awb-customer-id" style="font-size: 12px; font-weight: 700; margin-top: 4px;">
                                         CUSTOMER ID: <span t-esc="o._awb_indiapost_customer_id()"/>
                                     </div>
                                 </td>
                                 <td style="width: 25%; border: 2px solid black; padding: 8px; text-align: center; vertical-align: middle;">
-                                    <img t-att-src="o._awb_indiapost_qr_img_src()"
+                                    <img t-att-src="o._awb_label_qr_img_src()"
                                          class="awb-indiapost-qr"
                                          t-att-data-payload="o._awb_indiapost_qr_payload()"
-                                         style="width: 110px; height: 110px; margin: 0 auto; display: block;"
-                                         alt="India Post Tracking QR"/>
-                                </td>
-                            </tr>
-                            </t>
-                            <tr t-if="not o.indiapost_article_number and o._awb_indiapost_customer_id()">
-                                <td colspan="3" class="awb-customer-id" style="border: 2px solid black; padding: 7px 15px; text-align: center; font-size: 13px; font-weight: 700;">
-                                    CUSTOMER ID: <span t-esc="o._awb_indiapost_customer_id()"/>
+                                         style="width: 28mm; height: 28mm; margin: 0 auto; display: block;"
+                                         alt="Tracking QR"/>
                                 </td>
                             </tr>
 

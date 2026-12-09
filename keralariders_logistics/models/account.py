@@ -10,7 +10,7 @@ from odoo.tools.misc import format_date
 _logger = logging.getLogger(__name__)
 
 # Posted transfers that increase the seller's pending COD.
-_COD_CREDIT_TYPES = ('cod_payment', 'cod_pickup')
+_COD_CREDIT_TYPES = ('cod_payment', 'cod_pickup', 'cod_adjustment')
 # Posted transfers that reduce it. A hub-network return is included so a COD
 # credited on pickup is taken back when the parcel comes home. Pending may
 # go negative after that; the amount available to withdraw stays at zero.
@@ -223,6 +223,7 @@ class BankCashAccountTransfer(models.Model):
             ('cod_payment', 'COD Payment'),
             ('cod_pickup', 'Hub COD Pickup Advance'),
             ('cod_return', 'Hub COD Return Reversal'),
+            ('cod_adjustment', 'COD Balance Adjustment'),
             ('hub_deposit', 'Hub Deposit (DE → Hub)'),
             ('hub_banking', 'Hub Banking (Hub → Company)'),
             ('cod_clearance', 'COD Clearance (Company → Seller)'),
@@ -271,6 +272,7 @@ class BankCashAccountTransfer(models.Model):
             'cod_payment': 'COD Payment',
             'cod_pickup': 'Hub COD Pickup Advance',
             'cod_return': 'Hub COD Return Reversal',
+            'cod_adjustment': 'COD Balance Adjustment',
         }
         if self.transfer_type in defaults:
             self.reference = defaults[self.transfer_type]
@@ -309,6 +311,29 @@ class BankCashAccountTransfer(models.Model):
             rec.transaction_ids = commands
 
     related_seller_id = fields.Many2one('logistics.seller', string="Related Seller")
+    fulfilment_method = fields.Selection(
+        [
+            ('own_network', 'KeralaXpress'),
+            ('indiapost', 'India Post'),
+        ],
+        string='Carrier',
+        compute='_compute_fulfilment_method',
+        store=True,
+        index=True,
+    )
+
+    @api.depends(
+        'shipment_id', 'shipment_id.fulfilment_method',
+        'related_seller_id', 'related_seller_id.fulfilment_method',
+    )
+    def _compute_fulfilment_method(self):
+        for transfer in self:
+            shipment = transfer.shipment_id
+            seller = transfer.related_seller_id
+            method = shipment.sudo().fulfilment_method if shipment else False
+            if not method and seller:
+                method = seller.sudo().fulfilment_method
+            transfer.fulfilment_method = method or False
 
     # --- Settlement chain links ---
     # COD Payment → Hub Deposit → Hub Banking → COD Clearance
@@ -726,6 +751,75 @@ class BankCashAccountTransfer(models.Model):
             ) % shipment.name,
             'related_seller_id': seller.id,
             'shipment_id': shipment.id,
+        })
+
+    WOMYT_COD_BALANCE_REFERENCE = 'KX-COD-BALANCE:Womyt'
+    WOMYT_COD_BALANCE_DEBIT_REFERENCE = 'KX-COD-BALANCE:Womyt:debit'
+    WOMYT_COD_BALANCE_TARGET = -38958.0
+
+    @api.model
+    def _kx_post_womyt_cod_balance_target(self):
+        """Bring Womyt's pending COD to the target.
+
+        Cancels the old credit that forced a positive balance, if it is
+        still posted. One settlement then holds the pending balance on the
+        target. A later run resizes that settlement instead of posting
+        another, and it never adds a credit back toward a positive balance.
+        Withdrawals and shipment returns stay as they are.
+        """
+        seller = self.env['logistics.seller'].sudo().search([
+            ('name', '=', 'Womyt'),
+        ], limit=1)
+        if not seller or seller.sudo().fulfilment_method != 'own_network':
+            return self.browse()
+        credits = self.sudo().search([
+            ('reference', '=', self.WOMYT_COD_BALANCE_REFERENCE),
+            ('state', '=', 'posted'),
+        ])
+        if credits:
+            credits.write({'state': 'cancelled'})
+        debit = self.sudo().search([
+            ('reference', '=', self.WOMYT_COD_BALANCE_DEBIT_REFERENCE),
+            ('state', '!=', 'cancelled'),
+            ('related_seller_id', '=', seller.id),
+        ], limit=1)
+        pending = self.get_seller_cod_pending_balance(seller)
+        current = debit.amount if debit else 0.0
+        needed = self._round_cod_amount(
+            seller, pending + current - self.WOMYT_COD_BALANCE_TARGET)
+        if debit and self._round_cod_amount(seller, debit.amount) == needed:
+            return debit
+        if needed <= 0:
+            if debit:
+                debit.write({'state': 'cancelled'})
+            return self.browse()
+        company = self.env['logistics.account'].sudo().get_company_cod_account()
+        seller_account = seller.seller_account_id
+        if not company or not seller_account:
+            raise UserError(_(
+                "Womyt's COD balance cannot be set to %(target)s without a "
+                "company COD account and a seller COD account."
+            ) % {'target': self.WOMYT_COD_BALANCE_TARGET})
+        description = _(
+            'COD balance set to %(target)s for %(seller)s. Withdrawals already '
+            'paid stay on the ledger.'
+        ) % {
+            'target': self.WOMYT_COD_BALANCE_TARGET,
+            'seller': seller.name,
+        }
+        if debit:
+            debit.write({'amount': needed, 'description': description})
+            return debit
+        return self.sudo().create({
+            'transfer_type': 'other',
+            'state': 'posted',
+            'from_account_id': seller_account.id,
+            'to_account_id': company.id,
+            'amount': needed,
+            'transfer_date': fields.Date.context_today(self),
+            'reference': self.WOMYT_COD_BALANCE_DEBIT_REFERENCE,
+            'description': description,
+            'related_seller_id': seller.id,
         })
 
     @api.model

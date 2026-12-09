@@ -246,7 +246,7 @@ class TestIndiapostDeliveryCharge(IndiapostHermeticMixin, TransactionCase):
 
 @tagged('post_install', '-at_install')
 class TestIndiapostSpeedPostParcelMapping(IndiapostHermeticMixin, TransactionCase):
-    """Speed Post at 500 g+ stays inland parcel; below 500 g becomes BP."""
+    """Speed Post above 500 g stays inland parcel; 500 g and below becomes BP."""
 
     @classmethod
     def setUpClass(cls):
@@ -272,7 +272,7 @@ class TestIndiapostSpeedPostParcelMapping(IndiapostHermeticMixin, TransactionCas
             self.assertNotEqual(
                 ipc.resolve_product_code(grams), ipc.PRODUCT_DOC, grams)
 
-    def test_resolve_article_type_redirects_speed_post_below_500_g(self):
+    def test_resolve_article_type_redirects_speed_post_at_or_below_500_g(self):
         self.assertEqual(
             ipc.resolve_article_type(ipc.ARTICLE_TYPE_SPEED_POST, 499),
             ipc.ARTICLE_TYPE_BUSINESS_PARCEL)
@@ -281,6 +281,9 @@ class TestIndiapostSpeedPostParcelMapping(IndiapostHermeticMixin, TransactionCas
             ipc.ARTICLE_TYPE_BUSINESS_PARCEL)
         self.assertEqual(
             ipc.resolve_article_type(ipc.ARTICLE_TYPE_SPEED_POST, 500),
+            ipc.ARTICLE_TYPE_BUSINESS_PARCEL)
+        self.assertEqual(
+            ipc.resolve_article_type(ipc.ARTICLE_TYPE_SPEED_POST, 501),
             ipc.ARTICLE_TYPE_SPEED_POST)
         self.assertEqual(
             ipc.resolve_article_type(ipc.ARTICLE_TYPE_BUSINESS_PARCEL, 200),
@@ -307,7 +310,7 @@ class TestIndiapostSpeedPostParcelMapping(IndiapostHermeticMixin, TransactionCas
         self.assertFalse(errors)
         self.assertFalse(any('document' in warning.lower() for warning in warnings))
 
-    def test_booking_500_g_speed_post_stays_speed_post_parcel_shape(self):
+    def test_booking_500_g_speed_post_uses_business_parcel_barcode(self):
         shipment = self.env['logistics.shipment'].create({
             'seller_id': self.seller.id,
             'shipping_to_name': 'India Post Customer',
@@ -321,12 +324,13 @@ class TestIndiapostSpeedPostParcelMapping(IndiapostHermeticMixin, TransactionCas
             'height_cm': 1,
             'indiapost_article_type': ipc.ARTICLE_TYPE_SPEED_POST,
         })
-        self.assertEqual(shipment.indiapost_product_code, ipc.PRODUCT_PARCEL)
+        self.assertEqual(shipment.indiapost_article_type, ipc.ARTICLE_TYPE_SPEED_POST)
+        self.assertEqual(shipment._awb_label_service_name(), 'SPEED POST')
         self.assertEqual(shipment.indiapost_shape, ipc.SHAPE_RECTANGULAR)
-        self.assertEqual(shipment._ip_product(), ipc.ARTICLE_TYPE_SPEED_POST)
+        self.assertEqual(shipment._ip_product(), ipc.ARTICLE_TYPE_BUSINESS_PARCEL)
 
-        article = shipment._ip_prepare_article(self.settings, 'ET214330016IN')
-        self.assertEqual(article['article_type'], ipc.ARTICLE_TYPE_SPEED_POST)
+        article = shipment._ip_prepare_article(self.settings, 'CX214330016IN')
+        self.assertEqual(article['article_type'], ipc.ARTICLE_TYPE_BUSINESS_PARCEL)
         self.assertEqual(article['shape_of_article'], ipc.SHAPE_RECTANGULAR)
         self.assertNotEqual(article['shape_of_article'], ipc.SHAPE_DOC)
         self.assertEqual(article['physical_weight'], 500)
@@ -345,11 +349,63 @@ class TestIndiapostSpeedPostParcelMapping(IndiapostHermeticMixin, TransactionCas
             'height_cm': 1,
             'indiapost_article_type': ipc.ARTICLE_TYPE_SPEED_POST,
         })
+        self.assertEqual(
+            shipment.indiapost_article_type, ipc.ARTICLE_TYPE_SPEED_POST,
+            'the label keeps the selected Speed Post name',
+        )
+        self.assertEqual(
+            shipment._awb_label_service_name(), 'SPEED POST',
+        )
         self.assertEqual(shipment._ip_product(), ipc.ARTICLE_TYPE_BUSINESS_PARCEL)
         article = shipment._ip_prepare_article(self.settings, 'CX214330016IN')
         self.assertEqual(article['article_type'], ipc.ARTICLE_TYPE_BUSINESS_PARCEL)
         self.assertEqual(article['shape_of_article'], ipc.SHAPE_RECTANGULAR)
         self.assertEqual(article['physical_weight'], 499)
+
+    def test_raising_weight_above_500_g_keeps_a_later_speed_post_choice(self):
+        shipment = self.env['logistics.shipment'].create({
+            'seller_id': self.seller.id,
+            'shipping_to_name': 'India Post Customer',
+            'shipping_to_address': '12 Test Road, Test Nagar',
+            'shipping_to_zip': '695001',
+            'shipping_to_mobile': '9876543210',
+            'item_description': 'Now heavy enough',
+            'total_weight': 0.4,
+            'length_cm': 14,
+            'breadth_cm': 9,
+            'height_cm': 1,
+            'indiapost_article_type': ipc.ARTICLE_TYPE_SPEED_POST,
+        })
+        self.assertEqual(shipment.indiapost_article_type, ipc.ARTICLE_TYPE_SPEED_POST)
+        self.assertEqual(shipment._ip_product(), ipc.ARTICLE_TYPE_BUSINESS_PARCEL)
+        shipment.write({'total_weight': 0.5, 'indiapost_article_type': ipc.ARTICLE_TYPE_SPEED_POST})
+        self.assertEqual(shipment.indiapost_article_type, ipc.ARTICLE_TYPE_SPEED_POST)
+        self.assertEqual(shipment._ip_product(), ipc.ARTICLE_TYPE_BUSINESS_PARCEL)
+        shipment.write({'total_weight': 0.501, 'indiapost_article_type': ipc.ARTICLE_TYPE_SPEED_POST})
+        self.assertEqual(shipment.indiapost_article_type, ipc.ARTICLE_TYPE_SPEED_POST)
+        self.assertEqual(shipment._ip_product(), ipc.ARTICLE_TYPE_SPEED_POST)
+
+    def test_booked_light_article_keeps_the_product_india_post_accepted(self):
+        shipment = self.env['logistics.shipment'].create({
+            'seller_id': self.seller.id,
+            'shipping_to_name': 'India Post Customer',
+            'shipping_to_address': '12 Test Road, Test Nagar',
+            'shipping_to_zip': '695001',
+            'shipping_to_mobile': '9876543210',
+            'item_description': 'Already booked',
+            'total_weight': 1.0,
+            'length_cm': 14,
+            'breadth_cm': 9,
+            'height_cm': 1,
+            'indiapost_article_type': ipc.ARTICLE_TYPE_SPEED_POST,
+        })
+        shipment.write({
+            'indiapost_article_number': 'EY123456789IN',
+            'indiapost_booking_state': 'booked',
+            'total_weight': 0.3,
+        })
+        self.assertEqual(shipment.indiapost_article_type, ipc.ARTICLE_TYPE_SPEED_POST)
+        self.assertEqual(shipment._ip_product(), ipc.ARTICLE_TYPE_SPEED_POST)
 
     def test_booking_explicit_business_parcel_stays_below_500_g(self):
         shipment = self.env['logistics.shipment'].create({

@@ -481,7 +481,7 @@
             <div class="container py-3" style="max-width: 720px;">
                 <a href="/my/deliveries" class="btn btn-link ps-0 mb-2"><i class="fa fa-arrow-left"/> Back to tasks</a>
                 <h3 class="mb-1">Take custody</h3>
-                <p class="text-muted small">Scan every parcel, then confirm once. Accepts a hub assignment, claims an unassigned hub parcel, or picks up a parcel already assigned to you.</p>
+                <p class="text-muted small">Scan every parcel, then confirm once. Takes a parcel waiting for pickup, or waiting at the hub for delivery or the next hub, including one whose delivery was started but never left the hub.</p>
                 <t t-if="error">
                     <div class="alert alert-danger"><t t-esc="error"/></div>
                 </t>

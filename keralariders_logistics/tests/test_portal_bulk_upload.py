@@ -1,10 +1,12 @@
-"""Bulk CSV upload: India Post sellers pick Speed Post vs Business Parcel.
+"""Bulk Excel upload: India Post sellers pick Speed Post vs Business Parcel.
 
-The radios live on the order form (like pickup date), not as a CSV column.
-Preview quotes through the same ``_ip_quote_and_store`` helper as Add Order;
-hub sellers never see the field and never hit the India Post tariff client.
+The radios live on the order form (like pickup date), not as a spreadsheet
+column. Preview quotes through the same ``_ip_quote_and_store`` helper as
+Add Order; hub sellers never see the field and never hit the India Post
+tariff client.
 """
 
+import csv
 import io
 import re
 from unittest.mock import patch
@@ -87,9 +89,23 @@ class TestPortalBulkUpload(IndiapostHermeticMixin, HttpCase):
         self.assertTrue(match, 'no %s in the rendered page' % name)
         return match.group(1)
 
-    def _csv_file(self, content=None):
+    def _excel_file(self, content=None, filename='bulk.xlsx'):
+        """Turn the test's CSV-shaped rows into the .xlsx the portal reads."""
+        import openpyxl
+
         payload = content if content is not None else (CSV_HEADERS + '\n' + CSV_ROWS)
-        return ('bulk.csv', io.BytesIO(payload.encode('utf-8')), 'text/csv')
+        workbook = openpyxl.Workbook()
+        sheet = workbook.active
+        for row in csv.reader(io.StringIO(payload)):
+            sheet.append(row)
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+        buffer.seek(0)
+        return (
+            filename,
+            buffer,
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
 
     def _orders_of(self, seller):
         return self.env['logistics.order'].search([('seller_id', '=', seller.id)])
@@ -119,7 +135,7 @@ class TestPortalBulkUpload(IndiapostHermeticMixin, HttpCase):
         return self.url_open(
             '/my/orders/bulk_upload',
             data=data,
-            files={'csv_file': self._csv_file(csv_content)},
+            files={'excel_file': self._excel_file(csv_content)},
         )
 
     def _confirm_pickup(self, order, detail_html=None):
@@ -158,6 +174,9 @@ class TestPortalBulkUpload(IndiapostHermeticMixin, HttpCase):
         self.assertIn('kx_bulk_article_SP', page.text)
         self.assertIn('This choice applies to every row', page.text)
         self.assertIn('name="bulk_upload_token"', page.text)
+        self.assertIn('name="excel_file"', page.text)
+        self.assertIn('Download Excel Template', page.text)
+        self.assertNotIn('name="csv_file"', page.text)
 
     def test_own_network_bulk_form_hides_india_post_service(self):
         self.authenticate(self.hub_login, self.hub_login)
@@ -229,7 +248,73 @@ class TestPortalBulkUpload(IndiapostHermeticMixin, HttpCase):
         )
         self.assertFalse(captured, 'hub bulk must not call the India Post client')
 
-    def test_csv_without_sale_point_keeps_the_seller_address(self):
+    def test_template_download_is_an_xlsx_workbook(self):
+        import openpyxl
+
+        self.authenticate(self.ip_login, self.ip_login)
+        response = self.url_open('/my/shipments/bulk_upload/template')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            'spreadsheetml.sheet',
+            response.headers.get('Content-Type', ''),
+        )
+        self.assertIn('.xlsx', response.headers.get('Content-Disposition', ''))
+        workbook = openpyxl.load_workbook(io.BytesIO(response.content))
+        headers = [cell.value for cell in workbook['Shipments'][1]]
+        self.assertIn('Customer Name*', headers)
+        self.assertIn('Phone Number* (mandatory)', headers)
+        self.assertIn('Sale point', headers)
+        self.assertEqual(workbook['Shipments']['B2'].value, '9876543210')
+        self.assertEqual(workbook['Shipments']['D2'].value, '682001')
+
+    def test_numeric_phone_and_pincode_cells_upload(self):
+        """Excel stores these as numbers; they must not become ``682001.0``."""
+        import openpyxl
+
+        self.authenticate(self.hub_login, self.hub_login)
+        workbook = openpyxl.Workbook()
+        sheet = workbook.active
+        sheet.append(CSV_HEADERS.split(','))
+        sheet.append([
+            'Number Customer', 9876543210, '12 Number Road', 695001,
+            1.5, 'Box', 'cod', 349, 30, 20, 15,
+        ])
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+        buffer.seek(0)
+        form = self.url_open('/my/orders/new')
+        result = self.url_open('/my/orders/bulk_upload', data={
+            'csrf_token': self._csrf(form.text),
+            'pickup_date': fields.Date.context_today(self.env.user).isoformat(),
+            'bulk_upload_token': self._hidden_value(form.text, 'bulk_upload_token'),
+        }, files={'excel_file': (
+            'numbers.xlsx', buffer,
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )})
+        self.assertEqual(result.status_code, 200)
+        self.env.invalidate_all()
+        shipment = self._orders_of(self.hub_seller).shipment_ids
+        self.assertEqual(len(shipment), 1)
+        self.assertEqual(shipment.shipping_to_mobile, '9876543210')
+        self.assertEqual(shipment.shipping_to_zip, '695001')
+        self.assertEqual(shipment.order_payment_type, 'cod')
+        self.assertAlmostEqual(shipment.cod_amount, 349.0, places=2)
+
+    def test_csv_upload_is_rejected(self):
+        self.authenticate(self.hub_login, self.hub_login)
+        form = self.url_open('/my/orders/new')
+        payload = (CSV_HEADERS + '\n' + CSV_ROWS).encode('utf-8')
+        result = self.url_open('/my/orders/bulk_upload', data={
+            'csrf_token': self._csrf(form.text),
+            'pickup_date': fields.Date.context_today(self.env.user).isoformat(),
+            'bulk_upload_token': self._hidden_value(form.text, 'bulk_upload_token'),
+        }, files={'excel_file': ('bulk.csv', io.BytesIO(payload), 'text/csv')})
+        self.assertEqual(result.status_code, 200)
+        self.assertIn('Excel workbook', result.text)
+        self.env.invalidate_all()
+        self.assertFalse(self._orders_of(self.hub_seller))
+
+    def test_excel_without_sale_point_keeps_the_seller_address(self):
         self.authenticate(self.hub_login, self.hub_login)
         self.env['logistics.seller.location'].create({
             'seller_id': self.hub_seller.id,
@@ -244,7 +329,7 @@ class TestPortalBulkUpload(IndiapostHermeticMixin, HttpCase):
         self.assertEqual(set(shipments.mapped('shipping_from_zip')), {'682001'})
         self.assertFalse(shipments.mapped('sale_point_id'))
 
-    def test_csv_sale_point_column_changes_only_named_rows(self):
+    def test_excel_sale_point_column_changes_only_named_rows(self):
         self.authenticate(self.hub_login, self.hub_login)
         self.env['logistics.seller.location'].create({
             'seller_id': self.hub_seller.id,

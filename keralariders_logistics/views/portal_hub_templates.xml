@@ -357,7 +357,7 @@
                                                     <form t-attf-action="/my/hub/return_seller/#{shipment.id}" method="post">
                                                         <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
                                                         <button type="submit" class="btn btn-outline-warning btn-sm"
-                                                                onclick="return confirm('Start free return to seller? Customer pickup will be skipped (package already at hub).');">
+                                                                onclick="return confirm('Final return to the seller? This deducts the COD and credits the delivery charge back to the seller recharge wallet. A delivery failure by itself does not move that money.');">
                                                             Return to seller
                                                         </button>
                                                     </form>

@@ -12,6 +12,9 @@ import datetime
 import math
 import re
 
+import psycopg2.errors
+import psycopg2.extensions
+
 try:
     from zoneinfo import ZoneInfo
 except ImportError:  # pragma: no cover
@@ -99,7 +102,7 @@ def odoo_utc_as_ist(value):
 
 # Within Speed Post the tariff response names one of these two concrete
 # products. Sending product-code=SP lets India Post auto-classify ≤500 g as
-# SP_INLAND_DOC. For Speed Post that we still book (500 g and above),
+# SP_INLAND_DOC. For Speed Post that we still book (above 500 g),
 # KeralaXpress requests SP_INLAND_PARCEL and books with shape_of_article=NROL
 # so quote and booking stay on the same inland-parcel product.
 PRODUCT_DOC = 'SP_INLAND_DOC'
@@ -110,9 +113,9 @@ PRODUCT_PARCEL = 'SP_INLAND_PARCEL'
 # or booking; the constant remains as the documented API default.
 DOC_WEIGHT_MAX_G = 500
 
-# Speed Post below this weight is redirected to Business Parcel (the seller
-# portal "Business Parcel (normal parcel)" radio). 500 g inclusive stays on
-# Speed Post. Explicit Business Parcel is never redirected the other way.
+# Speed Post at this weight or below is booked as Business Parcel. The label
+# still prints the service the seller selected. Speed Post itself starts
+# above 500 g. Explicit Business Parcel is never redirected the other way.
 SPEED_POST_MIN_G = 500
 
 # shape_of_article: DOC for documents, ROLL for cylindrical parcels and NROL
@@ -320,7 +323,7 @@ def chargeable_weight_g(actual_g, length_cm, breadth_cm, height_cm):
 
     Volumetric weight (L x B x H / 5) applies to Business Parcel and to Speed
     Post inland parcel. Light Speed Post selections are redirected to Business
-    Parcel below :data:`SPEED_POST_MIN_G`, so volumetric still applies. The
+    Parcel at or below :data:`SPEED_POST_MIN_G`, so volumetric still applies. The
     document product (API default below 501 g if we sent product-code=SP)
     would skip volumetric; we no longer classify that way.
     """
@@ -334,10 +337,10 @@ def resolve_article_type(article_type, grams):
     """Effective India Post product for quoting and booking.
 
     Explicit Business Parcel stays Business Parcel at any weight. Speed Post
-    (or an empty / unknown selection treated as Speed Post) with physical
-    weight strictly below :data:`SPEED_POST_MIN_G` becomes Business Parcel so
-    light articles never use the Speed Post inland-parcel path. At 500 g and
-    above, Speed Post keeps ``SP`` / ``SP_INLAND_PARCEL``.
+    (or an empty / unknown selection treated as Speed Post) at
+    :data:`SPEED_POST_MIN_G` or below becomes Business Parcel, so a 500 g
+    parcel uses a Business Parcel article number. Above 500 g, Speed Post
+    keeps ``SP`` / ``SP_INLAND_PARCEL``.
     """
     requested = (article_type or ARTICLE_TYPE_SPEED_POST)
     if isinstance(requested, str):
@@ -352,7 +355,7 @@ def resolve_article_type(article_type, grams):
         weight_g = int(grams or 0)
     except (TypeError, ValueError):
         weight_g = 0
-    if weight_g < SPEED_POST_MIN_G:
+    if weight_g <= SPEED_POST_MIN_G:
         return ARTICLE_TYPE_BUSINESS_PARCEL
     return ARTICLE_TYPE_SPEED_POST
 
@@ -510,6 +513,63 @@ def extract_pincode_from_message(message, fallback=''):
         return match.group(1)
     digits = re.sub(r'\D', '', str(fallback or ''))
     return digits if PINCODE_RE.match(digits) else ''
+
+
+def ip_db_concurrency_failure(exc):
+    """True when PostgreSQL rejected the transaction and Odoo should retry it.
+
+    A second booking updating the same barcode-range counter raises
+    SerializationFailure. Any later query on that cursor becomes
+    InFailedSqlTransaction and hides the error Odoo knows how to retry.
+    """
+    current = exc
+    seen = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (
+            psycopg2.errors.SerializationFailure,
+            psycopg2.errors.DeadlockDetected,
+            psycopg2.errors.LockNotAvailable,
+            psycopg2.errors.InFailedSqlTransaction,
+        )):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def ip_cursor_aborted(cr):
+    """True when this cursor can no longer run SQL until it is rolled back."""
+    connection = getattr(cr, '_cnx', None)
+    info = getattr(connection, 'info', None)
+    status = getattr(info, 'transaction_status', None)
+    return status == psycopg2.extensions.TRANSACTION_STATUS_INERROR
+
+
+_RETRYABLE_HTTP_RE = re.compile(
+    r'(?:status code|http)\s*(?:500|502|503|504)\b',
+    re.IGNORECASE,
+)
+
+
+def is_retryable_booking_failure(message):
+    """True when a later booking attempt can succeed without a data change.
+
+    India Post returns HTTP 200 and puts ``Request failed with status code
+    503`` inside ``Contract validation failed`` when its contract service is
+    down. That is not a rejected contract. A bad mobile, pincode, address or
+    duplicate article is a real rejection and must not be retried.
+    """
+    text = message or ''
+    if _RETRYABLE_HTTP_RE.search(text):
+        return True
+    lower = text.lower()
+    if 'could not reach india post' in lower:
+        return True
+    if 'timed out' in lower:
+        return True
+    if 'the api may be down' in lower:
+        return True
+    return False
 
 
 def is_pincode_not_found_message(message):

@@ -181,9 +181,9 @@ class Shipment(models.Model):
         ipc.ARTICLE_TYPES, string='India Post Product',
         default=ipc.ARTICLE_TYPE_SPEED_POST, required=True, copy=False,
         tracking=True,
-        help='India Post prices, books and contracts each product separately, '
-             'so this decides both the article type sent at booking and which '
-             'of the two contract ids the booking is validated against.',
+        help='Printed on the shipping label. A parcel of 500 g or less is '
+             'still booked with a Business Parcel article number and barcode. '
+             'Above 500 g, this is also the product India Post is booked on.',
     )
 
     @api.depends('fulfilment_method')
@@ -192,15 +192,24 @@ class Shipment(models.Model):
             record.is_indiapost = record.fulfilment_method == 'indiapost'
 
     def _ip_product(self):
-        """This shipment's effective India Post product for quote and booking.
+        """Product used for the quote, contract, barcode and booking payload.
 
-        Light Speed Post selections (physical weight strictly below 500 g) are
-        routed to Business Parcel; explicit Business Parcel is left alone.
+        The stored article type is what the label prints. An unbooked parcel
+        of 500 g or less is still quoted and booked as Business Parcel, so the
+        article number is a CX barcode. An article India Post has already
+        accepted keeps the product on the shipment.
         """
         self.ensure_one()
+        stored = self.indiapost_article_type or ipc.ARTICLE_TYPE_SPEED_POST
+        if stored not in (
+            ipc.ARTICLE_TYPE_SPEED_POST,
+            ipc.ARTICLE_TYPE_BUSINESS_PARCEL,
+        ):
+            stored = ipc.ARTICLE_TYPE_SPEED_POST
+        if self.indiapost_article_number or self.indiapost_booking_state == 'booked':
+            return stored
         return ipc.resolve_article_type(
-            self.indiapost_article_type or ipc.ARTICLE_TYPE_SPEED_POST,
-            ipc.kg_to_grams(self.total_weight),
+            stored, ipc.kg_to_grams(self.total_weight),
         )
 
     def _ip_contract_id(self, settings):
@@ -260,7 +269,7 @@ class Shipment(models.Model):
         string='Speed Post Product Code', compute='_compute_indiapost_package',
         store=True,
         help='When the shipment stays on Speed Post: inland parcel '
-             '(SP_INLAND_PARCEL). Below 500 g, Speed Post is routed to '
+             '(SP_INLAND_PARCEL). At 500 g or below, Speed Post is routed to '
              'Business Parcel (BP) instead; booking then uses article_type=BP.',
     )
     indiapost_shape = fields.Char(
@@ -1445,7 +1454,8 @@ class Shipment(models.Model):
                 ) or 'indiapost'
             if vals['fulfilment_method'] != 'indiapost':
                 vals.setdefault('indiapost_booking_state', 'not_required')
-        return super().create(vals_list)
+        records = super().create(vals_list)
+        return records
 
     def write(self, vals):
         # Unlike create, a write cannot be silently corrected: the caller asked
@@ -1644,20 +1654,11 @@ class Shipment(models.Model):
         total = self.indiapost_total_tariff or subtotal
         return self._round_charge(subtotal), self._round_charge(total)
 
-    def _kx_post_delivery_charge_debit(self):
-        """Never debit a wallet against a stale or missing India Post rate.
+    def _kx_prepare_delivery_charge_debit(self):
+        """Re-quote a stale India Post rate before any wallet debit.
 
-        The manual Deduct from Wallet button still goes through
-        ``action_add_wallet_transaction``, which refuses office staff before
-        this runs, so a viewer cannot reach the quote or the debit. Request
-        Pickup calls this method directly: the seller API (public user) and
-        the portal seller are not wallet staff, and their booking debit is
-        the same delivery amount autobook then ships.
-
-        The stored quote signature is the authority: if it does not match the
-        shipment as it stands now, the price is re-fetched before a single
-        rupee moves, and a failure to re-fetch stops the debit outright rather
-        than charging yesterday's number.
+        Request Pickup calls this on the whole order first. A rate that cannot
+        be fetched raises here, so no shipment on that order has been charged.
         """
         for record in self:
             if record.fulfilment_method != 'indiapost':
@@ -1688,13 +1689,29 @@ class Shipment(models.Model):
                      'reason': quote_failure_reason(exc)}) from exc
             if record.indiapost_needs_quote \
                     and not record._delivery_charge_override_applies():
-                # Belt and braces: a stored quote whose signature still does
-                # not match means the debit would be against the wrong price.
                 raise UserError(_(
                     'The India Post rate stored for %s does not match the '
                     'package as it stands, so the wallet has not been '
                     'debited. Refresh the India Post rate and try again.'
                 ) % record.name)
+        return True
+
+    def _kx_post_delivery_charge_debit(self):
+        """Never debit a wallet against a stale or missing India Post rate.
+
+        The manual Deduct from Wallet button still goes through
+        ``action_add_wallet_transaction``, which refuses office staff before
+        this runs, so a viewer cannot reach the quote or the debit. Request
+        Pickup calls this method directly: the seller API (public user) and
+        the portal seller are not wallet staff, and their booking debit is
+        the same delivery amount autobook then ships.
+
+        The stored quote signature is the authority: if it does not match the
+        shipment as it stands now, the price is re-fetched before a single
+        rupee moves, and a failure to re-fetch stops the debit outright rather
+        than charging yesterday's number.
+        """
+        self._kx_prepare_delivery_charge_debit()
         res = super()._kx_post_delivery_charge_debit()
         self._ip_snapshot_charged_package()
         return res
@@ -2051,9 +2068,9 @@ class Shipment(models.Model):
             # "Physical weight must be a whole number".
             'physical_weight': grams,
             # Booking only accepts article_type SP/BP. Parcel vs document is
-            # this shape: NROL (or ROLL) so a Speed Post article at 500 g+ is
+            # this shape: NROL (or ROLL) so a Speed Post article above 500 g is
             # not booked as a document after being quoted as SP_INLAND_PARCEL.
-            # Below 500 g, _ip_product() already redirected to Business Parcel.
+            # At 500 g or below, _ip_product() already redirected to Business Parcel.
             'shape_of_article': ipc.resolve_shape(
                 grams, cylindrical=self.is_cylindrical),
             'length': ipc.cm_to_int(self.length_cm),
@@ -2145,16 +2162,29 @@ class Shipment(models.Model):
         self.env.flush_all()
         booked_count = 0
         failed = []
+        collision = False
         try:
             for chunk_start in range(0, len(candidates), BOOKING_CHUNK_SIZE):
                 chunk = candidates[chunk_start:chunk_start + BOOKING_CHUNK_SIZE]
                 booked, errors = chunk._ip_book_chunk(settings)
                 booked_count += booked
                 failed.extend(errors)
+        except BaseException as exc:
+            # A barcode-range collision aborts the transaction. Clearing the
+            # in-progress flag would query that dead transaction and replace
+            # SerializationFailure with InFailedSqlTransaction, so Odoo would
+            # not retry the booking. The flag write rolls back with the request.
+            collision = (
+                ipc.ip_db_concurrency_failure(exc)
+                or ipc.ip_cursor_aborted(self.env.cr)
+            )
+            raise
         finally:
-            still = candidates.exists().filtered('indiapost_booking_in_progress')
-            if still:
-                still.sudo().write({'indiapost_booking_in_progress': False})
+            if not collision and not ipc.ip_cursor_aborted(self.env.cr):
+                still = candidates.exists().filtered(
+                    'indiapost_booking_in_progress')
+                if still:
+                    still.sudo().write({'indiapost_booking_in_progress': False})
 
         title = _('India Post booking complete') if not failed \
             else _('India Post booking finished with errors')
@@ -3018,6 +3048,33 @@ class Shipment(models.Model):
             'error': self.indiapost_booking_error or _('no details'),
         })
 
+    def _ip_retryable_booking_failure(self, message=None, since=None):
+        """Whether this shipment failed because India Post was unavailable.
+
+        A stored booking error is enough. When cancel cleared that error, the
+        latest booking log for this AWB is checked instead. Those log rows
+        often have no order link, because the log is committed on its own
+        cursor. A data rejection is never retryable, even if an older log
+        mentioned a 503.
+        """
+        self.ensure_one()
+        if self.indiapost_article_number:
+            return False
+        text = self.indiapost_booking_error if message is None else message
+        if text:
+            return ipc.is_retryable_booking_failure(text)
+        if not since or not self.name:
+            return False
+        log = self.env['logistics.indiapost.log'].sudo().search([
+            ('operation', '=', 'booking'),
+            ('create_date', '>=', since),
+            ('request_body', 'ilike', '"bulk_reference": "%s"' % self.name),
+        ], order='id desc', limit=1)
+        if not log:
+            return False
+        return ipc.is_retryable_booking_failure(
+            '%s\n%s' % (log.error_message or '', log.response_body or ''))
+
     def _ip_assert_rebook_allowed(self):
         self.ensure_one()
         if self.fulfilment_method != 'indiapost' or self.state != 'cancelled':
@@ -3031,9 +3088,11 @@ class Shipment(models.Model):
 
         Admin only. Allocates a fresh barcode (void ARNs stay void), books
         through ``action_indiapost_book``, and charges the shipping amount
-        again only when cancel had credited it. On an India Post rejection
-        the new ARN is voided and that debit is removed. The shipment returns
-        to Pickup Requested, the same state a successful Request Pickup leaves.
+        again only when cancel had credited it. A data rejection voids the
+        new ARN, removes that debit, and leaves the shipment cancelled. A
+        503 or a timeout leaves it at Pickup Requested with the debit, so
+        the autobook cron sends the same ARN again. A success returns to
+        Pickup Requested, the same state a successful Request Pickup leaves.
         """
         if not self.env.user.has_group(
                 'keralariders_logistics.group_logistics_admin'):
@@ -3099,24 +3158,37 @@ class Shipment(models.Model):
         try:
             self.action_indiapost_book()
         except Exception as exc:
+            if ipc.ip_db_concurrency_failure(exc) or ipc.ip_cursor_aborted(
+                    self.env.cr):
+                raise
+            message = str(exc)
+            if self._ip_retryable_booking_failure(message=message):
+                # Pickup stays requested and the shipping debit stays, so the
+                # autobook cron can send the same article again.
+                return False, message
             barcode = _linked_barcode()
             if barcode:
                 self._ip_rebook_abort(
                     prior_wallet, new_debit, barcode, previous_pickup_on)
-                return False, str(exc)
+                return False, message
             raise
 
         if (self.indiapost_booking_state != 'booked'
                 or not self.indiapost_article_number):
             reason = self.indiapost_booking_error or _(
                 'India Post did not confirm the new article.')
+            if self._ip_retryable_booking_failure(message=reason):
+                return False, reason
             self._ip_rebook_abort(
                 prior_wallet, new_debit, _linked_barcode(), previous_pickup_on)
             return False, reason
 
         try:
             self.action_indiapost_fetch_label()
-        except Exception:
+        except Exception as exc:
+            if ipc.ip_db_concurrency_failure(exc) or ipc.ip_cursor_aborted(
+                    self.env.cr):
+                raise
             _logger.warning(
                 'India Post label fetch failed after rebook of %s',
                 self.name, exc_info=True,

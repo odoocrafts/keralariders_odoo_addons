@@ -279,6 +279,28 @@ class TestPortalManualOrder(IndiapostHermeticMixin, HttpCase):
         shipment = self._orders_of(self.ip_seller).shipment_ids
         self.assertEqual(shipment.indiapost_article_type, 'BP')
 
+    def test_under_500_g_speed_post_stays_selected_and_books_business_parcel(self):
+        self.authenticate(self.ip_login, self.ip_login)
+        form = self.url_open('/my/orders/manual')
+        self.assertNotIn('only Business Parcel can be booked', form.text)
+        self.assertNotIn('value="SP" disabled', form.text)
+        self.assertNotIn('disabled="disabled" value="SP"', form.text)
+        self.url_open('/my/orders/create', data=self._shipment_post(
+            self._csrf(form.text),
+            total_weight='0.4',
+            length_cm='20',
+            breadth_cm='15',
+            height_cm='2',
+            indiapost_article_type='SP',
+        ))
+        self.env.invalidate_all()
+        shipment = self._orders_of(self.ip_seller).shipment_ids
+        self.assertEqual(len(shipment), 1)
+        self.assertEqual(shipment.indiapost_article_type, 'SP')
+        self.assertEqual(shipment._ip_product(), 'BP')
+        self.assertEqual(shipment._awb_label_service_name(), 'SPEED POST')
+        self.assertAlmostEqual(shipment.total_weight, 0.4, places=3)
+
     def test_invalid_article_type_falls_back_to_speed_post(self):
         self.authenticate(self.ip_login, self.ip_login)
         form = self.url_open('/my/orders/manual')
@@ -475,7 +497,8 @@ class TestPortalManualOrder(IndiapostHermeticMixin, HttpCase):
         self.assertIn('Print AWBs', printable.text)
         self.assertIn('kx-print-awb', printable.text)
         self.assertIn('kxPrintLabelModal', printable.text)
-        self.assertIn('100 × 150 mm', printable.text)
+        self.assertIn('100 × 150 mm landscape', printable.text)
+        self.assertIn('100 × 150 mm portrait', printable.text)
         self.assertNotIn('/indiapost_label', printable.text)
         self.assertIn('d-md-none kx-shipment-cards', printable.text)
         self.assertIn('d-none d-md-block kx-shipment-table-wrap', printable.text)

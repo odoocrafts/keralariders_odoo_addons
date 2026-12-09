@@ -54,6 +54,22 @@ class TestSellerDraftCounts(TransactionCase):
                 return node.get('domain')
         return None
 
+    def test_sellers_open_with_the_busiest_seller_first(self):
+        quiet = self.env['logistics.seller'].create({
+            'name': 'Quiet Draft Seller',
+            'zip': '682001',
+        })
+        _order, shipment = self._create_order_with_shipment()
+        self._book(shipment)
+        self.seller.invalidate_recordset(['orders_count', 'shipments_count'])
+        found = self.env['logistics.seller'].search([
+            ('id', 'in', (self.seller.id, quiet.id)),
+        ])
+        self.assertEqual(list(found), [self.seller, quiet])
+        self.assertGreater(self.seller.shipments_count, quiet.shipments_count)
+        kanban = self.env.ref('keralariders_logistics.view_logistics_seller_kanban')
+        self.assertIn('shipments_count desc', kanban.arch)
+
     def test_draft_order_and_unbooked_shipment_are_omitted_from_badges(self):
         order, shipment = self._create_order_with_shipment()
         self.assertEqual(order.state, 'draft')

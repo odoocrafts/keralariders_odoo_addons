@@ -5,6 +5,7 @@ store it; these tests never allocate a live barcode.
 """
 
 import base64
+import re
 
 from odoo.exceptions import AccessError
 from odoo.tests import HttpCase, TransactionCase, tagged
@@ -141,6 +142,14 @@ class TestPortalIndiapostArnPages(PortalIndiapostArnMixin, HttpCase):
         ).write({'state': 'pickup_requested'})
         cls.hub_leftover = cls._new_shipment(cls.hub_seller)
         cls.hub_leftover.sudo().write({'indiapost_article_number': ARTICLE})
+        cls.ip_delivered = cls._new_shipment(cls.ip_seller)
+        cls.ip_delivered.sudo().with_context(
+            allow_shipment_state_write=True,
+        ).write({'state': 'delivered'})
+        cls.hub_delivered = cls._new_shipment(cls.hub_seller)
+        cls.hub_delivered.sudo().with_context(
+            allow_shipment_state_write=True,
+        ).write({'state': 'delivered'})
 
     def _assert_arn_shown(self, html, shipment):
         self.assertIn(shipment.name, html)
@@ -150,6 +159,32 @@ class TestPortalIndiapostArnPages(PortalIndiapostArnMixin, HttpCase):
         self.assertIn(shipment.name, html)
         self.assertNotIn('ARN: %s' % ARTICLE, html)
         self.assertNotIn('ARN:', html)
+
+    def test_indiapost_seller_has_no_return_button(self):
+        self.authenticate(self.ip_login, self.ip_login)
+        page = self.url_open('/my/shipments')
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(self.ip_delivered.name, page.text)
+        self.assertNotIn('Request Return', page.text)
+        self.assertNotIn('/my/shipments/request_return', page.text)
+
+        match = re.search(r'name="csrf_token"[^>]*\bvalue="([^"]*)"', page.text)
+        self.assertTrue(match, 'no csrf_token on the shipments page')
+        posted = self.url_open('/my/shipments/request_return', data={
+            'csrf_token': match.group(1),
+            'shipment_id': str(self.ip_delivered.id),
+        })
+        self.assertEqual(posted.status_code, 200)
+        self.assertIn('not available for India Post', posted.text)
+        self.env.invalidate_all()
+        self.assertFalse(self.ip_delivered.is_return_journey)
+
+    def test_hub_seller_still_sees_return_on_delivered(self):
+        self.authenticate(self.hub_login, self.hub_login)
+        page = self.url_open('/my/shipments')
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('Request Return (Free)', page.text)
+        self.assertIn('/my/shipments/request_return', page.text)
 
     def test_shipments_list_shows_allocated_arn(self):
         self.authenticate(self.ip_login, self.ip_login)

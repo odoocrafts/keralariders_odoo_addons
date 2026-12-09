@@ -11,6 +11,7 @@ from odoo import api, fields, models, modules, SUPERUSER_ID, _
 from odoo.exceptions import UserError, ValidationError
 from odoo.modules.registry import Registry
 
+from . import indiapost_common as ipc
 from .indiapost_client import IndiapostApiError
 from .indiapost_shipment import quote_failure_reason
 
@@ -18,6 +19,9 @@ _logger = logging.getLogger(__name__)
 
 # Cron-only: a worker that died mid-book can leave this flag True forever.
 _STALE_BOOKING_MINUTES = 5
+# A cancelled shipment whose last failure was India Post being down is retried
+# only while that failure is recent. Older cancels stay cancelled.
+_RETRYABLE_CANCEL_HOURS = 48
 
 
 def _ip_autobook_order_in_new_cursor(dbname, order_id):
@@ -170,6 +174,9 @@ class Order(models.Model):
                     if shipment.indiapost_booking_state != 'booked':
                         shipment._ip_record_booking_error(message)
             except Exception as exc:
+                if ipc.ip_db_concurrency_failure(exc) or ipc.ip_cursor_aborted(
+                        self.env.cr):
+                    raise
                 _logger.exception(
                     'India Post auto-book failed for order %s', self.name)
                 message = str(exc)
@@ -189,7 +196,10 @@ class Order(models.Model):
         if to_label:
             try:
                 to_label.action_indiapost_fetch_label()
-            except Exception:
+            except Exception as exc:
+                if ipc.ip_db_concurrency_failure(exc) or ipc.ip_cursor_aborted(
+                        self.env.cr):
+                    raise
                 _logger.warning(
                     'India Post auto-label fetch failed for order %s',
                     self.name, exc_info=True)
@@ -197,10 +207,12 @@ class Order(models.Model):
 
     @api.model
     def cron_indiapost_autobook(self, limit=40, order_ids=None):
-        """Book India Post shipments whose pickup already committed.
+        """Book India Post shipments that still have no article number.
 
         Covers a daemon thread that never ran (process restart between commit
-        and spawn) and workers that died with ``indiapost_booking_in_progress``.
+        and spawn), workers that died with ``indiapost_booking_in_progress``,
+        and a cancelled shipment whose last failure was India Post being down
+        (HTTP 502/503/504 or a timeout) so it never received an ARN.
         """
         Client = self.env['logistics.indiapost.client']
         if not Client._ip_is_configured():
@@ -239,9 +251,67 @@ class Order(models.Model):
             try:
                 order._ip_autobook_after_pickup()
                 done += 1
-            except Exception:
+            except Exception as exc:
+                if ipc.ip_db_concurrency_failure(exc) or ipc.ip_cursor_aborted(
+                        self.env.cr):
+                    raise
                 _logger.exception(
                     'India Post autobook cron failed for order %s', order.name)
+        remaining = max(limit - len(pending), 0)
+        if remaining:
+            done += self._cron_indiapost_rebook_failed(
+                limit=remaining, order_ids=order_ids)
+        return done
+
+    @api.model
+    def _cron_indiapost_rebook_failed(self, limit=40, order_ids=None):
+        """Book cancelled shipments that never received an ARN.
+
+        Only a recent transient India Post failure qualifies. A seller cancel
+        of a booked article, a draft cancel, and a data rejection (mobile,
+        pincode, duplicate article) stay cancelled.
+        """
+        Shipment = self.env['logistics.shipment'].sudo()
+        since = fields.Datetime.subtract(
+            fields.Datetime.now(), hours=_RETRYABLE_CANCEL_HOURS)
+        domain = [
+            ('fulfilment_method', '=', 'indiapost'),
+            ('state', '=', 'cancelled'),
+            ('indiapost_booking_state', '=', 'error'),
+            ('indiapost_article_number', '=', False),
+            ('indiapost_booking_in_progress', '=', False),
+            ('write_date', '>=', since),
+        ]
+        if order_ids:
+            domain.append(('order_id', 'in', list(order_ids)))
+        # Skip non-retryable rows without letting them use up ``limit``,
+        # otherwise a run of bad-mobile cancels hides a 503 behind them.
+        candidates = Shipment.search(domain, limit=200, order='id')
+        done = 0
+        attempted = 0
+        for shipment in candidates:
+            if attempted >= limit:
+                break
+            if not shipment._ip_retryable_booking_failure(since=since):
+                continue
+            attempted += 1
+            try:
+                ok, message = shipment._ip_rebook_one()
+            except Exception as exc:
+                if ipc.ip_db_concurrency_failure(exc) or ipc.ip_cursor_aborted(
+                        self.env.cr):
+                    raise
+                _logger.exception(
+                    'India Post autobook cron could not retry %s', shipment.name)
+                continue
+            if ok:
+                done += 1
+                _logger.info(
+                    'India Post autobook cron booked cancelled %s.', shipment.name)
+            else:
+                _logger.warning(
+                    'India Post autobook cron retry of %s did not book: %s',
+                    shipment.name, message or '')
         return done
 
     def action_indiapost_book_order(self):

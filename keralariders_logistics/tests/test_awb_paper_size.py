@@ -76,6 +76,26 @@ class TestAwbPaperSize(IndiapostHermeticMixin, TransactionCase):
             'keralariders_logistics.action_report_shipment_100x150',
         )
         self.assertEqual(
+            Shipment._awb_report_xmlid_for_paper('100x150-portrait'),
+            'keralariders_logistics.action_report_shipment_100x150_portrait',
+        )
+        self.assertEqual(
+            Shipment._awb_report_xmlid_for_paper('portrait'),
+            'keralariders_logistics.action_report_shipment_100x150_portrait',
+        )
+        self.assertEqual(
+            Shipment._awb_report_xmlid_for_paper('100x150-classic'),
+            'keralariders_logistics.action_report_shipment_100x150_classic',
+        )
+        self.assertEqual(
+            Shipment._awb_report_xmlid_for_paper('classic'),
+            'keralariders_logistics.action_report_shipment_100x150_classic',
+        )
+        self.assertEqual(
+            Shipment._awb_report_xmlid_for_paper('landscape'),
+            'keralariders_logistics.action_report_shipment_100x150',
+        )
+        self.assertEqual(
             Shipment._awb_report_xmlid_for_paper('a4'),
             'keralariders_logistics.action_report_shipment',
         )
@@ -94,7 +114,7 @@ class TestAwbPaperSize(IndiapostHermeticMixin, TransactionCase):
         self.assertEqual(paper.format, 'custom')
         self.assertEqual(float(paper.page_width), 100.0)
         self.assertEqual(float(paper.page_height), 150.0)
-        self.assertEqual(paper.orientation, 'Portrait')
+        self.assertEqual(paper.orientation, 'Landscape')
         self.assertEqual(float(paper.margin_top), 3.0)
         self.assertEqual(float(paper.margin_bottom), 3.0)
         self.assertEqual(float(paper.margin_left), 3.0)
@@ -107,6 +127,15 @@ class TestAwbPaperSize(IndiapostHermeticMixin, TransactionCase):
             report.report_name,
             'keralariders_logistics.report_shipment_document_100x150',
         )
+        portrait = self.env.ref(
+            'keralariders_logistics.paperformat_shipping_label_100x150_portrait')
+        self.assertEqual(portrait.format, 'custom')
+        self.assertEqual(float(portrait.page_width), 100.0)
+        self.assertEqual(float(portrait.page_height), 150.0)
+        self.assertEqual(portrait.orientation, 'Portrait')
+        portrait_report = self.env.ref(
+            'keralariders_logistics.action_report_shipment_100x150_portrait')
+        self.assertEqual(portrait_report.paperformat_id, portrait)
 
     def test_backend_wizard_prints_matching_report(self):
         shipment = self._new_shipment(self.hub_seller)
@@ -130,6 +159,18 @@ class TestAwbPaperSize(IndiapostHermeticMixin, TransactionCase):
         self.assertEqual(
             thermal['report_name'],
             'keralariders_logistics.report_shipment_document_100x150',
+        )
+        wizard.paper_size = '100x150-portrait'
+        portrait = wizard.action_print()
+        self.assertEqual(
+            portrait['report_name'],
+            'keralariders_logistics.report_shipment_document_100x150_portrait',
+        )
+        wizard.paper_size = '100x150-classic'
+        classic = wizard.action_print()
+        self.assertEqual(
+            classic['report_name'],
+            'keralariders_logistics.report_shipment_document_100x150_classic',
         )
 
         order_action = shipment.order_id.action_print_awb_delivery_slips()
@@ -208,7 +249,7 @@ class TestAwbPaperSize(IndiapostHermeticMixin, TransactionCase):
         self.assertIn('KERALAXPRESS', html)
         self.assertIn('kx-label-qr', html)
         self.assertIn('kx-label-kx-logo', html)
-        self.assertIn('width: 94mm', html)
+        self.assertIn('width: 144mm', html)
         self.assertIn('box-sizing: border-box', html)
         self.assertNotIn('awb-indiapost-logo', html)
         self.assertNotIn('alt="India Post"', html)
@@ -353,12 +394,24 @@ class TestAwbPaperSize(IndiapostHermeticMixin, TransactionCase):
         self.assertIn('paperformat_shipping_label_100x150', ids)
         self.assertIn('report_shipment_document_100x150', ids)
         self.assertIn('action_report_shipment_100x150', ids)
+        self.assertIn('paperformat_shipping_label_100x150_portrait', ids)
+        self.assertIn('report_shipment_document_100x150_portrait', ids)
+        self.assertIn('action_report_shipment_100x150_portrait', ids)
+        self.assertIn('paperformat_shipping_label_100x150_classic', ids)
+        self.assertIn('report_shipment_document_100x150_classic', ids)
+        self.assertIn('action_report_shipment_100x150_classic', ids)
         source = layout.read_text(encoding='utf-8')
         self.assertIn('page_width">100<', source)
         self.assertIn('page_height">150<', source)
         self.assertIn('margin_right">3<', source)
+        self.assertIn('width: 144mm', source)
+        self.assertIn('max-height: 94mm', source)
+        self.assertIn('size: 150mm 100mm', source)
+        self.assertIn('size: 100mm 150mm', source)
         self.assertIn('width: 94mm', source)
-        self.assertIn('max-height: 144mm', source)
+        self.assertIn('orientation">Landscape<', source)
+        self.assertIn('orientation">Portrait<', source)
+        self.assertIn('page-break-after: avoid', source)
         self.assertIn('box-sizing: border-box', source)
         self.assertIn('max-width: 100%', source)
         self.assertNotIn('width: 96mm', source)
@@ -439,7 +492,7 @@ class TestAwbPaperSize(IndiapostHermeticMixin, TransactionCase):
         self.assertIn('kx-label-item-text', html)
         self.assertIn('BOAT BLUE', html)
         self.assertNotIn('second paragraph', html)
-        self.assertIn('max-height: 144mm', html)
+        self.assertIn('max-height: 94mm', html)
         self.assertIn('-webkit-line-clamp: 2', html)
 
 
@@ -523,7 +576,8 @@ class TestAwbPaperSizePortal(IndiapostHermeticMixin, HttpCase):
         listing = self.url_open('/my/orders')
         self.assertIn('kxPrintLabelModal', listing.text)
         self.assertIn('Print shipping labels', listing.text)
-        self.assertIn('100 × 150 mm', listing.text)
+        self.assertIn('100 × 150 mm landscape', listing.text)
+        self.assertIn('100 × 150 mm portrait', listing.text)
         self.assertIn('kx-print-awb', listing.text)
         self.assertIn('/my/orders/%s/print' % order.id, listing.text)
 
@@ -560,6 +614,12 @@ class TestAwbPaperSizePortal(IndiapostHermeticMixin, HttpCase):
         )
         self.assertNotIn('100x150', default.headers.get('Location', ''))
 
+        portrait = self._print_redirect(
+            '/my/orders/%s/print?paper=100x150-portrait' % order.id)
+        self.assertIn(
+            '/report/pdf/keralariders_logistics.action_report_shipment_100x150_portrait',
+            portrait.headers.get('Location', ''),
+        )
         ship_thermal = self._print_redirect(
             '/my/shipments/%s/print?paper=100x150' % shipment.id)
         self.assertIn(

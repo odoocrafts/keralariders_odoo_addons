@@ -133,30 +133,29 @@ class TestIndiapostTariff(IndiapostHermeticMixin, TransactionCase):
         self.assertEqual(quote['vas_charges'], 68)
         self.assertEqual(quote['final_amount'], 304)
 
-    def test_quote_requests_inland_parcel_at_500_g(self):
-        """500 g Speed Post stays on Speed Post inland parcel (not document)."""
+    def test_quote_requests_business_parcel_at_500_g(self):
+        """500 g requested as Speed Post uses the Business Parcel tariff."""
         captured = []
 
         def fake_call(this, method, path, params=None, **kwargs):
             captured.append({'method': method, 'path': path, 'params': params})
-            return _response(SP_PAYLOAD)
+            return _response(BP_PAYLOAD)
 
         with patch.object(self.registry['logistics.indiapost.client'],
                           'call', fake_call):
             quote = self.Tariff.quote(
                 '676552', '683544', weight_g=500, length_cm=14,
-                breadth_cm=9, height_cm=1, use_cache=False,
+                breadth_cm=9, height_cm=1,
+                article_type=ipc.ARTICLE_TYPE_SPEED_POST, use_cache=False,
             )
 
         self.assertEqual(captured[0]['method'], 'GET')
-        self.assertEqual(captured[0]['path'], SPEED_POST_TARIFF_PATH)
+        self.assertEqual(captured[0]['path'], BUSINESS_PARCEL_TARIFF_PATH)
         self.assertEqual(captured[0]['params']['product-code'],
-                         ipc.PRODUCT_PARCEL)
-        self.assertNotEqual(captured[0]['params']['product-code'],
-                            ipc.ARTICLE_TYPE_SPEED_POST)
+                         ipc.ARTICLE_TYPE_BUSINESS_PARCEL)
         self.assertEqual(captured[0]['params']['weight'], 500)
         self.assertFalse(quote['is_document'])
-        self.assertEqual(quote['article_type'], ipc.ARTICLE_TYPE_SPEED_POST)
+        self.assertEqual(quote['article_type'], ipc.ARTICLE_TYPE_BUSINESS_PARCEL)
 
     def test_quote_redirects_speed_post_below_500_g_to_business_parcel(self):
         """499 g requested as Speed Post must use the Business Parcel path."""

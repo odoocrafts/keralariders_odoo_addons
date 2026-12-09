@@ -139,6 +139,29 @@ class WalletTransaction(models.Model):
     currency_id = fields.Many2one('res.currency', string='Currency', default=lambda self: self.env.company.currency_id.id)
     shipment_id = fields.Many2one('logistics.shipment', string="Related Shipment", ondelete="cascade")
     order_id = fields.Many2one('logistics.order', string="Related Order", ondelete="cascade")
+    fulfilment_method = fields.Selection(
+        [
+            ('own_network', 'KeralaXpress'),
+            ('indiapost', 'India Post'),
+        ],
+        string='Carrier',
+        compute='_compute_fulfilment_method',
+        store=True,
+        index=True,
+    )
+
+    @api.depends(
+        'shipment_id', 'shipment_id.fulfilment_method',
+        'wallet_id', 'wallet_id.fulfilment_method',
+    )
+    def _compute_fulfilment_method(self):
+        for transaction in self:
+            shipment = transaction.shipment_id
+            wallet = transaction.wallet_id
+            method = shipment.fulfilment_method if shipment else False
+            if not method and wallet:
+                method = wallet.fulfilment_method
+            transaction.fulfilment_method = method or False
     recharge_request_id = fields.Many2one('logistics.wallet.recharge.request', string="Recharge Request", ondelete="cascade")
 
     @api.model

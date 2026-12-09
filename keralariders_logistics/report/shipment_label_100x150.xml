@@ -360,7 +360,7 @@
                 }
                 .kx-label-100x150 img.awb-indiapost-barcode {
                     display: block;
-                    width: 58mm !important;
+                    width: 56mm !important;
                     max-width: 100% !important;
                     height: auto !important;
                     max-height: 16mm !important;
@@ -368,10 +368,10 @@
                 }
                 .kx-label-100x150 .kx-label-awb-barcode img.kx-label-kx-barcode {
                     display: block;
-                    width: 72mm !important;
-                    max-width: 72mm !important;
-                    height: 12mm !important;
-                    max-height: 12mm !important;
+                    width: auto !important;
+                    max-width: 80mm !important;
+                    height: auto !important;
+                    max-height: 16mm !important;
                     margin: 0 auto;
                 }
                 /* wkhtmltopdf ignores max-height on table cells. Do not use
@@ -696,7 +696,7 @@
                 }
                 .kx-label-100x150-portrait img.awb-indiapost-barcode {
                     display: block;
-                    width: 58mm !important;
+                    width: 56mm !important;
                     max-width: 100% !important;
                     height: auto !important;
                     max-height: 16mm !important;
@@ -704,10 +704,10 @@
                 }
                 .kx-label-100x150-portrait img.kx-label-kx-barcode {
                     display: block;
-                    width: 100%;
+                    width: auto !important;
                     max-width: 100% !important;
                     height: auto !important;
-                    max-height: 14mm !important;
+                    max-height: 16mm !important;
                     margin: 0 auto;
                 }
                 .kx-label-100x150-portrait .kx-label-from-addr,
@@ -753,5 +753,318 @@
         <field name="report_file">keralariders_logistics.report_shipment_document_100x150_portrait</field>
         <field name="print_report_name">'AWB 100x150 portrait - %s - %s' % (object.name, object.order_payment_type.upper())</field>
         <field name="paperformat_id" ref="paperformat_shipping_label_100x150_portrait"/>
+    </record>
+
+    <record id="paperformat_shipping_label_100x150_classic" model="report.paperformat">
+        <field name="name">KX Shipping Label 100×150 mm classic</field>
+        <field name="default" eval="False"/>
+        <field name="format">custom</field>
+        <field name="page_width">100</field>
+        <field name="page_height">150</field>
+        <field name="orientation">Portrait</field>
+        <field name="margin_top">3</field>
+        <field name="margin_bottom">3</field>
+        <field name="margin_left">3</field>
+        <field name="margin_right">3</field>
+        <field name="header_line" eval="False"/>
+        <field name="header_spacing">0</field>
+        <field name="dpi">96</field>
+        <field name="disable_shrinking" eval="True"/>
+        <field name="css_margins" eval="False"/>
+    </record>
+
+    <template id="report_shipment_document_100x150_classic_label">
+        <t t-set="seller_addr" t-value="o._awb_seller_address()"/>
+        <t t-set="customer_phone" t-value="o._awb_customer_phone()"/>
+        <t t-set="is_ip" t-value="o.fulfilment_method == 'indiapost'"/>
+        <t t-set="arn" t-value="o.portal_indiapost_arn() or ''"/>
+        <t t-set="item_desc" t-value="o._awb_label_item_description(42)"/>
+        <t t-set="from_line" t-value="' '.join(part for part in [seller_addr.get('street') or '', seller_addr.get('district') or '', seller_addr.get('state') or ''] if part)"/>
+        <t t-set="shipto_line" t-value="' '.join(part for part in [o.shipping_to_address or '', o.shipping_to_district_id.name or '', o.shipping_to_state_id.name or ''] if part)"/>
+        <div class="kx-label-100x150-classic">
+            <table class="kx-label-sheet">
+                <tr>
+                    <td class="kx-classic-logo" style="width: 50%; height: 12mm; border-bottom: 2px solid #000; padding: 1mm 2mm; vertical-align: middle;">
+                        <img t-if="company.logo" t-att-src="image_data_uri(company.logo)" alt="KeralaXpress" style="max-height: 9mm; max-width: 38mm;"/>
+                        <span t-else="" class="kx-classic-brand">KERALAXPRESS</span>
+                    </td>
+                    <td class="kx-classic-logo" style="width: 50%; height: 12mm; border-bottom: 2px solid #000; padding: 1mm 2mm; text-align: right; vertical-align: middle;">
+                        <img t-if="is_ip" t-att-src="o._awb_indiapost_logo_data_uri()" alt="India Post" style="max-height: 9mm; max-width: 38mm;"/>
+                        <t t-elif="o.seller_id.image_1920">
+                            <img t-att-src="image_data_uri(o.seller_id.image_1920)" alt="Seller" style="max-height: 9mm; max-width: 38mm;"/>
+                        </t>
+                        <strong t-else="" t-esc="seller_addr['name']"/>
+                    </td>
+                </tr>
+                <tr>
+                    <td class="kx-classic-sort" style="width: 18%; height: 26mm; border-bottom: 2px solid #000; padding: 1mm; text-align: center; vertical-align: middle;">
+                        <div class="kx-classic-sort-box">
+                            <t t-esc="o._awb_label_service_code()"/>
+                        </div>
+                        <div class="kx-classic-sort-pin" t-field="o.shipping_to_zip"/>
+                    </td>
+                    <td class="kx-classic-barcode" style="width: 64%; height: 26mm; border-bottom: 2px solid #000; border-left: 2px solid #000; padding: 1mm 1.2mm; text-align: center; vertical-align: middle;">
+                        <img t-att-src="o._awb_label_top_barcode_img_src()" alt="Shipping Barcode" style="display: block; width: 56mm; max-width: 100%; height: auto; max-height: 16mm; margin: 0 auto;"/>
+                        <div class="kx-classic-arn">
+                            <t t-if="arn"><span t-esc="arn"/></t>
+                            <t t-else="">AWB <span t-field="o.name"/></t>
+                        </div>
+                        <div t-if="is_ip and o._awb_indiapost_customer_id()" class="kx-classic-customer">
+                            CUSTOMER ID: <t t-esc="o._awb_indiapost_customer_id()"/>
+                        </div>
+                    </td>
+                    <td class="kx-classic-qr" style="width: 18%; height: 26mm; border-bottom: 2px solid #000; border-left: 2px solid #000; padding: 1mm; text-align: center; vertical-align: middle;">
+                        <img t-att-src="o._awb_label_qr_img_src()" alt="Tracking QR" style="width: 14mm; height: 14mm; max-width: 14mm; max-height: 14mm;"/>
+                    </td>
+                </tr>
+                <tr>
+                    <td colspan="3" class="kx-classic-service" style="height: 7mm; border-bottom: 2px solid #000; padding: 0.8mm 2mm; vertical-align: middle;">
+                        <t t-esc="o._awb_label_service_name()"/>
+                    </td>
+                </tr>
+                <tr>
+                    <td colspan="3" class="kx-classic-from" style="height: 16mm; border-bottom: 2px solid #000; padding: 1mm 2mm; vertical-align: top; overflow: hidden;">
+                        <div class="kx-classic-kicker">FROM</div>
+                        <div class="kx-classic-from-name"><t t-esc="(seller_addr.get('name') or '')[:42]"/></div>
+                        <div class="kx-classic-from-addr"><t t-esc="from_line[:88]"/></div>
+                        <div class="kx-classic-from-pin">
+                            PIN <t t-esc="seller_addr['zip']"/>
+                            <t t-if="seller_addr['phone']"> · Ph <t t-esc="seller_addr['phone']"/></t>
+                        </div>
+                    </td>
+                </tr>
+                <tr>
+                    <td colspan="3" class="kx-classic-shipto" style="border-bottom: 2px solid #000; padding: 1.2mm 2mm 1mm; vertical-align: top; overflow: hidden;">
+                        <div class="kx-classic-kicker">SHIP TO</div>
+                        <div class="kx-classic-shipto-name"><span t-esc="(o.shipping_to_name or '')[:42]"/></div>
+                        <div class="kx-classic-shipto-addr"><t t-esc="shipto_line[:140]"/></div>
+                        <div class="kx-classic-shipto-pin">PIN <span t-field="o.shipping_to_zip"/></div>
+                        <div t-if="customer_phone" class="kx-classic-shipto-mob">Mob: <t t-esc="customer_phone"/></div>
+                    </td>
+                </tr>
+                <tr>
+                    <td colspan="3" class="kx-classic-payrow" style="height: 16mm; border-bottom: 2px solid #000; padding: 0; vertical-align: middle;">
+                        <table class="kx-classic-paytable">
+                            <tr>
+                                <td class="kx-classic-pay" style="width: 62%; height: 16mm; border-right: 2px solid #000; padding: 1mm 2mm; text-align: center; vertical-align: middle;">
+                                    <t t-if="o.order_payment_type == 'cod'">
+                                        <div class="kx-classic-cod">COD</div>
+                                        <div class="kx-classic-money">
+                                            <t t-out="o._awb_format_money(o.cod_amount)"/>
+                                        </div>
+                                    </t>
+                                    <t t-else="">
+                                        <div class="kx-classic-cod">PREPAID</div>
+                                    </t>
+                                </td>
+                                <td class="kx-classic-meta" style="width: 38%; height: 16mm; padding: 1mm 2mm; vertical-align: middle;">
+                                    <div><strong>Wt</strong> <span t-field="o.total_weight"/> kg</div>
+                                    <div><strong>Date</strong> <span t-field="o.order_date" t-options="{'widget': 'date'}"/></div>
+                                </td>
+                            </tr>
+                        </table>
+                    </td>
+                </tr>
+                <tr>
+                    <td colspan="3" class="kx-classic-item" style="height: 7mm; padding: 0.8mm 2mm; vertical-align: middle; overflow: hidden;">
+                        <div class="kx-classic-item-text"><t t-esc="item_desc"/></div>
+                    </td>
+                </tr>
+            </table>
+        </div>
+    </template>
+
+    <template id="report_shipment_document_100x150_classic">
+        <t t-call="web.html_container">
+            <meta charset="utf-8"/>
+            <style type="text/css">
+                <t t-out="docs._awb_money_font_css()"/>
+                @page { size: 100mm 150mm; margin: 0; }
+                html, body, body.o_body_pdf, body.o_body_html, #wrapwrap, main {
+                    margin: 0 !important;
+                    padding: 0 !important;
+                    width: auto !important;
+                    max-width: none !important;
+                    height: auto !important;
+                    min-height: 0 !important;
+                    overflow: visible !important;
+                }
+                .article { padding: 0 !important; }
+                .kx-label-100x150-classic,
+                .kx-label-100x150-classic * { box-sizing: border-box; }
+                .kx-label-100x150-classic {
+                    color: #000;
+                    background: #fff;
+                    font-family: Arial, Helvetica, sans-serif;
+                    font-size: 9px;
+                    line-height: 1.15;
+                    width: 94mm;
+                    max-width: 100%;
+                    height: auto;
+                    max-height: 130mm;
+                    overflow: hidden;
+                    page-break-inside: avoid;
+                    page-break-after: avoid;
+                    page-break-before: auto;
+                }
+                .kx-label-100x150-classic + .kx-label-100x150-classic {
+                    page-break-before: always;
+                }
+                .kx-label-100x150-classic table {
+                    width: 100%;
+                    border-collapse: collapse;
+                    table-layout: fixed;
+                }
+                .kx-label-100x150-classic > table {
+                    height: auto;
+                    border: 2px solid #000;
+                }
+                .kx-label-100x150-classic img {
+                    max-width: 100% !important;
+                }
+                .kx-label-100x150-classic .kx-classic-logo img {
+                    max-width: 38mm !important;
+                    max-height: 9mm !important;
+                }
+                .kx-label-100x150-classic .kx-classic-brand,
+                .kx-label-100x150-classic .kx-classic-from-name,
+                .kx-label-100x150-classic .kx-classic-shipto-name {
+                    font-weight: 900;
+                    text-transform: uppercase;
+                }
+                .kx-label-100x150-classic .kx-classic-from-name {
+                    font-size: 9px;
+                    line-height: 1.15;
+                }
+                .kx-label-100x150-classic .kx-classic-shipto-name {
+                    font-size: 13px;
+                    font-weight: 900;
+                    line-height: 1.15;
+                }
+                .kx-label-100x150-classic .kx-classic-kicker {
+                    font-size: 8px;
+                    font-weight: 900;
+                    letter-spacing: 0.4px;
+                }
+                .kx-label-100x150-classic .kx-classic-sort-box {
+                    display: inline-block;
+                    border: 2px solid #000;
+                    min-width: 12mm;
+                    padding: 0.4mm 1.4mm;
+                    font-size: 16px;
+                    font-weight: 900;
+                    line-height: 1;
+                }
+                .kx-label-100x150-classic .kx-classic-sort-pin {
+                    margin-top: 0.8mm;
+                    font-size: 11px;
+                    font-weight: 900;
+                }
+                .kx-label-100x150-classic .kx-classic-barcode img {
+                    display: block;
+                    width: 56mm !important;
+                    max-width: 100% !important;
+                    height: auto !important;
+                    max-height: 16mm !important;
+                    margin: 0 auto;
+                }
+                .kx-label-100x150-classic .kx-classic-arn,
+                .kx-label-100x150-classic .kx-classic-customer {
+                    font-size: 8px;
+                    font-weight: 900;
+                    letter-spacing: 0.2px;
+                    line-height: 1.15;
+                }
+                .kx-label-100x150-classic .kx-classic-qr img {
+                    width: 14mm !important;
+                    height: 14mm !important;
+                    max-width: 14mm !important;
+                    max-height: 14mm !important;
+                }
+                .kx-label-100x150-classic .kx-classic-service {
+                    font-size: 12px;
+                    font-weight: 900;
+                    letter-spacing: 0.4px;
+                    text-transform: uppercase;
+                }
+                .kx-label-100x150-classic .kx-classic-from-addr,
+                .kx-label-100x150-classic .kx-classic-from-pin,
+                .kx-label-100x150-classic .kx-classic-shipto-addr,
+                .kx-label-100x150-classic .kx-classic-shipto-pin,
+                .kx-label-100x150-classic .kx-classic-shipto-mob {
+                    display: block;
+                    overflow: hidden;
+                    word-wrap: break-word;
+                    overflow-wrap: break-word;
+                }
+                .kx-label-100x150-classic .kx-classic-from,
+                .kx-label-100x150-classic .kx-classic-shipto,
+                .kx-label-100x150-classic .kx-classic-item {
+                    overflow: hidden;
+                }
+                .kx-label-100x150-classic .kx-classic-from-addr,
+                .kx-label-100x150-classic .kx-classic-from-pin {
+                    font-size: 8px;
+                    font-weight: 700;
+                    line-height: 1.2;
+                    max-height: 7mm;
+                }
+                .kx-label-100x150-classic .kx-classic-shipto-addr {
+                    font-size: 9px;
+                    font-weight: 500;
+                    line-height: 1.25;
+                    max-height: 14mm;
+                }
+                .kx-label-100x150-classic .kx-classic-shipto-pin,
+                .kx-label-100x150-classic .kx-classic-shipto-mob {
+                    font-size: 12px;
+                    font-weight: 900;
+                    line-height: 1.2;
+                }
+                .kx-label-100x150-classic .kx-classic-paytable { height: 16mm; }
+                .kx-label-100x150-classic .kx-classic-cod {
+                    display: inline-block;
+                    border: 2px solid #000;
+                    padding: 0.3mm 2.4mm;
+                    font-size: 13px;
+                    font-weight: 900;
+                    letter-spacing: 0.6px;
+                }
+                .kx-label-100x150-classic .kx-classic-money {
+                    margin-top: 0.4mm;
+                    font-size: 13px;
+                    font-weight: 900;
+                }
+                .kx-label-100x150-classic .kx-classic-meta {
+                    font-size: 10px;
+                    font-weight: 700;
+                    line-height: 1.35;
+                }
+                .kx-label-100x150-classic .kx-classic-item-text {
+                    display: block;
+                    overflow: hidden;
+                    max-height: 5mm;
+                    font-size: 10px;
+                    font-weight: 700;
+                    line-height: 1.2;
+                    word-wrap: break-word;
+                    overflow-wrap: break-word;
+                }
+            </style>
+            <t t-foreach="docs" t-as="o">
+                <t t-set="company" t-value="o.company_id"/>
+                <t t-call="keralariders_logistics.report_shipment_document_100x150_classic_label"/>
+            </t>
+        </t>
+    </template>
+
+    <record id="action_report_shipment_100x150_classic" model="ir.actions.report">
+        <field name="name">AWB 100×150 mm classic</field>
+        <field name="model">logistics.shipment</field>
+        <field name="report_type">qweb-pdf</field>
+        <field name="report_name">keralariders_logistics.report_shipment_document_100x150_classic</field>
+        <field name="report_file">keralariders_logistics.report_shipment_document_100x150_classic</field>
+        <field name="print_report_name">'AWB 100x150 classic - %s - %s' % (object.name, object.order_payment_type.upper())</field>
+        <field name="paperformat_id" ref="paperformat_shipping_label_100x150_classic"/>
     </record>
 </odoo>

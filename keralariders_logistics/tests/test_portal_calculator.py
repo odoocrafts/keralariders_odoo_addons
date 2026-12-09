@@ -77,7 +77,7 @@ class TestPortalCalculator(IndiapostHermeticMixin, HttpCase):
         self.assertIn('Business Parcel', page.text)
         self.assertIn('normal parcel', page.text)
         self.assertNotIn('India Post Speed Post', page.text)
-        self.assertIn('Below 500 g', page.text)
+        self.assertNotIn('only Business Parcel can be priced', page.text)
         self.assertIn('Business Parcel (normal parcel)', page.text)
         self.assertNotIn('quoted as inland parcels, not documents', page.text)
 

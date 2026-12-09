@@ -12,6 +12,7 @@ SHIPMENT_AWB_REPORT = 'keralariders_logistics.report_shipment_document'
 SHIPMENT_AWB_REPORTS = frozenset({
     SHIPMENT_AWB_REPORT,
     'keralariders_logistics.report_shipment_document_100x150',
+    'keralariders_logistics.report_shipment_document_100x150_portrait',
 })
 
 
