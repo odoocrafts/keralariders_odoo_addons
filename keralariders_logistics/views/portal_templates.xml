@@ -2082,6 +2082,9 @@
                                         
                                         <form action="/seller/signup/submit" method="post" class="oe_signup_form" id="seller_signup_form">
                                             <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
+                                            <div style="position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden;" aria-hidden="true">
+                                                <input type="text" name="company_url" id="company_url" tabindex="-1" autocomplete="off" aria-hidden="true"/>
+                                            </div>
                                             
                                             <!-- Avatar Upload with Cropper -->
                                             <div class="mb-4 text-center">
