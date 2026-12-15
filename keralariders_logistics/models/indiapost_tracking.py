@@ -36,6 +36,9 @@ _LOGGED_WEBHOOK_SHAPES = set()
 TRACKING_PATH = '/v1/tracking/bulk'
 # The endpoint accepts up to 500 barcodes per call.
 TRACKING_BATCH_SIZE = 500
+# One batch per cron run. The worker is killed at 120s, and a run that asks
+# for every open article does not finish in time.
+TRACKING_CRON_LIMIT = 400
 # Shipments in these states will never move again, so stop polling them.
 TRACKING_FINAL_STATES = ('delivered', 'cancelled', 'returned')
 
@@ -234,8 +237,13 @@ class IndiapostTracking(models.AbstractModel):
         ]
 
     @api.model
-    def cron_sync_tracking(self, limit=2000):
-        """Poll India Post for every open article and apply the scans."""
+    def cron_sync_tracking(self, limit=TRACKING_CRON_LIMIT):
+        """Poll India Post for the oldest open articles and apply the scans.
+
+        One run covers ``limit`` shipments (400, a single bulk call). The
+        cron repeats every 10 minutes, which is enough to walk the open set
+        without holding the worker until it is killed.
+        """
         # Catch pickup_requested orders whose shipments are already past
         # pickup (OFD / in transit / delivered) even if this poll finds
         # no new scans — stored compute is not rerun on upgrade.
@@ -277,6 +285,13 @@ class IndiapostTracking(models.AbstractModel):
                     'India Post tracking batch of %s failed: %s',
                     len(batch), exc.message,
                 )
+                continue
+            # Commit before the next batch, and before the caller runs
+            # _ip_apply_pending_scan_adjustments(). A worker killed at 120s
+            # rolls back the open transaction, which used to discard every
+            # scan from that run and poll the same articles again.
+            self.env.cr.commit()
+            self.env.invalidate_all()
         # Local shipment state is enough to unstick pickup_requested even
         # when the tracking HTTP call failed or returned no new scans.
         shipments.mapped('order_id')._advance_picked_up_from_shipments()
