@@ -1,4 +1,5 @@
 import logging
+from datetime import timedelta
 
 from markupsafe import Markup
 from odoo import models, fields, api, _
@@ -185,6 +186,46 @@ class WalletRechargeRequest(models.Model):
     name = fields.Char(string="Reference", readonly=True, store=True, copy=False, default=lambda self: _('New'))
 
     _ACTIVITY_TYPE_TODO = 'mail.mail_activity_data_todo'
+    # A seller who taps I Have Paid again, or starts another top-up straight
+    # away, must not raise a second request while the first is still landing.
+    _RECHARGE_COOLDOWN_SECONDS = 60
+
+    @api.model
+    def _kx_recharge_cooldown_message(self):
+        return _(
+            "Please wait one minute before submitting another recharge request."
+        )
+
+    @api.model
+    def _kx_recharge_cooldown_applies(self):
+        """The one-minute wait is for the seller portal, not for staff."""
+        user = self.env.user
+        if not user.share:
+            return False
+        return not user.has_group(RECHARGE_ADMIN_GROUP)
+
+    @api.model
+    def _kx_seller_recharge_cooling_down(self, seller, lock=True):
+        """Whether this seller already raised a recharge in the last minute.
+
+        The clock is ``create_date``. ``request_date`` is writable, so a seller
+        could otherwise backdate the first request and submit another at once.
+        Cancelled requests still count. The seller row is locked on create so
+        two confirms that arrive together cannot both pass the check.
+        """
+        if not seller or not self._kx_recharge_cooldown_applies():
+            return False
+        if lock:
+            self.env.cr.execute(
+                'SELECT id FROM logistics_seller WHERE id = %s FOR UPDATE',
+                (seller.id,),
+            )
+        cutoff = fields.Datetime.now() - timedelta(
+            seconds=self._RECHARGE_COOLDOWN_SECONDS)
+        return bool(self.sudo().search([
+            ('seller_id', '=', seller.id),
+            ('create_date', '>=', cutoff),
+        ], limit=1))
 
     @api.model_create_multi
     def create(self, vals_list):
@@ -195,6 +236,19 @@ class WalletRechargeRequest(models.Model):
             self._check_recharge_approval_write(vals)
             if vals.get('name', _('New')) == _('New'):
                 vals['name'] = self.env['ir.sequence'].sudo().next_by_code('logistics.wallet.recharge.request') or _('New')
+        if self._kx_recharge_cooldown_applies():
+            seen_sellers = set()
+            for vals in vals_list:
+                seller_id = vals.get('seller_id')
+                if not seller_id:
+                    continue
+                seller_id = int(seller_id)
+                if seller_id in seen_sellers:
+                    raise UserError(self._kx_recharge_cooldown_message())
+                seen_sellers.add(seller_id)
+                seller = self.env['logistics.seller'].browse(seller_id)
+                if self._kx_seller_recharge_cooling_down(seller):
+                    raise UserError(self._kx_recharge_cooldown_message())
         records = super(WalletRechargeRequest, self).create(vals_list)
         pending = records.filtered(lambda r: r.state == 'pending_approval')
         pending._schedule_admin_approval_activities()

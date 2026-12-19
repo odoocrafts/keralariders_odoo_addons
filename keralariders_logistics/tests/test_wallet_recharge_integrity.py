@@ -23,6 +23,7 @@ is the model guard rather than a row filter.
 
 import re
 import urllib.parse
+from datetime import timedelta
 from html import unescape
 
 from odoo.exceptions import AccessError, UserError
@@ -455,6 +456,71 @@ class TestWalletRechargeIntegrity(RechargeCase):
         self.assertFalse(debit.exists())
         self.assertGreater(charge, 0.0)
 
+    # ------------------------------------------------------------------
+    # One recharge a minute from the seller portal
+    # ------------------------------------------------------------------
+    def _portal_create_request(self, amount=100.0):
+        return self.Request.with_user(self.portal_user).sudo().create({
+            'seller_id': self.seller.id,
+            'wallet_id': self.wallet.id,
+            'requested_amount': amount,
+        })
+
+    def _backdate_create_date(self, recharge, seconds):
+        self.env.cr.execute(
+            """
+            UPDATE logistics_wallet_recharge_request
+               SET create_date = create_date - (%s * interval '1 second')
+             WHERE id = %s
+            """,
+            (seconds, recharge.id),
+        )
+        recharge.invalidate_recordset(['create_date'])
+
+    def test_a_seller_cannot_raise_a_second_request_within_a_minute(self):
+        first = self._portal_create_request(100.0)
+        self.assertEqual(first.state, 'pending_approval')
+
+        with self.assertRaises(UserError):
+            self._portal_create_request(100.0)
+        with self.assertRaises(UserError):
+            self._portal_create_request(250.0)
+
+        self.assertEqual(
+            self.Request.search_count([('seller_id', '=', self.seller.id)]), 1)
+
+    def test_cancelling_the_first_request_does_not_lift_the_cooldown(self):
+        first = self._portal_create_request(100.0)
+        first.action_cancel()
+        self.assertEqual(first.state, 'cancelled')
+
+        with self.assertRaises(UserError):
+            self._portal_create_request(100.0)
+
+    def test_backdating_the_request_date_does_not_lift_the_cooldown(self):
+        first = self._portal_create_request(100.0)
+        first.sudo().write({
+            'request_date': first.request_date - timedelta(minutes=5),
+        })
+
+        with self.assertRaises(UserError):
+            self._portal_create_request(100.0)
+
+    def test_a_seller_can_raise_another_request_after_the_cooldown(self):
+        first = self._portal_create_request(100.0)
+        self._backdate_create_date(first, 61)
+
+        second = self._portal_create_request(150.0)
+        self.assertEqual(second.requested_amount, 150.0)
+        self.assertEqual(
+            self.Request.search_count([('seller_id', '=', self.seller.id)]), 2)
+
+    def test_an_administrator_can_still_record_two_requests_at_once(self):
+        self._new_request(100.0)
+        self._new_request(200.0)
+        self.assertEqual(
+            self.Request.search_count([('seller_id', '=', self.seller.id)]), 2)
+
 
 @tagged('post_install', '-at_install')
 class TestPortalRechargeJourney(HttpCase, RechargeCase):
@@ -590,3 +656,72 @@ class TestPortalRechargeJourney(HttpCase, RechargeCase):
         self.assertEqual(
             self.Request.search_count([('wallet_id', '=', self.wallet.id)]), 1,
             'the replayed confirm raised a second recharge request')
+
+    def test_a_second_recharge_within_a_minute_is_refused(self):
+        """I Have Paid, then another top-up inside the one-minute cooldown."""
+        self.authenticate('kx_recharge_journey', 'kx_recharge_journey')
+
+        wallet_page = self.url_open('/my/wallet')
+        pay_page = self.url_open('/my/wallet/recharge', data={
+            'amount': '250.00',
+            'csrf_token': self._hidden_value(wallet_page.text, 'csrf_token'),
+        })
+        self.url_open('/my/wallet/recharge/confirm', data={
+            'amount': '250.00',
+            'recharge_token': self._hidden_value(pay_page.text, 'recharge_token'),
+            'csrf_token': self._hidden_value(pay_page.text, 'csrf_token'),
+        })
+
+        wallet_page = self.url_open('/my/wallet')
+        again = self.url_open('/my/wallet/recharge', data={
+            'amount': '250.00',
+            'csrf_token': self._hidden_value(wallet_page.text, 'csrf_token'),
+        })
+        self.assertNotIn('Scan and Pay', again.text)
+        self.assertIn('Please wait one minute', again.text)
+
+        self.env.invalidate_all()
+        self.assertEqual(
+            self.Request.search_count([('wallet_id', '=', self.wallet.id)]), 1,
+            'a second recharge inside one minute was accepted')
+
+    def test_a_recharge_after_the_cooldown_is_accepted(self):
+        self.authenticate('kx_recharge_journey', 'kx_recharge_journey')
+
+        wallet_page = self.url_open('/my/wallet')
+        pay_page = self.url_open('/my/wallet/recharge', data={
+            'amount': '180.00',
+            'csrf_token': self._hidden_value(wallet_page.text, 'csrf_token'),
+        })
+        self.url_open('/my/wallet/recharge/confirm', data={
+            'amount': '180.00',
+            'recharge_token': self._hidden_value(pay_page.text, 'recharge_token'),
+            'csrf_token': self._hidden_value(pay_page.text, 'csrf_token'),
+        })
+        self.env.invalidate_all()
+        first = self.Request.search([('wallet_id', '=', self.wallet.id)])
+        self.assertEqual(len(first), 1)
+        self.env.cr.execute(
+            """
+            UPDATE logistics_wallet_recharge_request
+               SET create_date = create_date - interval '61 seconds'
+             WHERE id = %s
+            """,
+            (first.id,),
+        )
+        first.invalidate_recordset(['create_date'])
+
+        wallet_page = self.url_open('/my/wallet')
+        pay_page = self.url_open('/my/wallet/recharge', data={
+            'amount': '190.00',
+            'csrf_token': self._hidden_value(wallet_page.text, 'csrf_token'),
+        })
+        self.assertIn('Scan and Pay', pay_page.text)
+        self.url_open('/my/wallet/recharge/confirm', data={
+            'amount': '190.00',
+            'recharge_token': self._hidden_value(pay_page.text, 'recharge_token'),
+            'csrf_token': self._hidden_value(pay_page.text, 'csrf_token'),
+        })
+        self.env.invalidate_all()
+        self.assertEqual(
+            self.Request.search_count([('wallet_id', '=', self.wallet.id)]), 2)

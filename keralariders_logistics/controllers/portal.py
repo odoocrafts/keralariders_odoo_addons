@@ -2,8 +2,6 @@ import logging
 import re
 import time
 import uuid
-from datetime import timedelta
-
 from odoo import http, fields, _
 from odoo.addons.portal.controllers.portal import CustomerPortal, pager as portal_pager
 from odoo.http import request
@@ -202,6 +200,8 @@ class LogisticsPortal(CustomerPortal):
             'default_url': '/my/wallet',
             'searchbar_sortings': searchbar_sortings,
             'sortby': sortby,
+            'error': request.session.pop('error', None),
+            'success': request.session.pop('success', None),
         }
         return request.render("keralariders_logistics.portal_my_wallet", values)
 
@@ -213,6 +213,10 @@ class LogisticsPortal(CustomerPortal):
             wallet = request.env['logistics.wallet'].search([('seller_id', '=', seller.id)], limit=1)
             amount = float(post.get('amount', 0))
             if amount > 0 and wallet:
+                Request = request.env['logistics.wallet.recharge.request']
+                if Request._kx_seller_recharge_cooling_down(seller, lock=False):
+                    request.session['error'] = Request._kx_recharge_cooldown_message()
+                    return request.redirect('/my/wallet')
                 upi_id = request.env['ir.config_parameter'].sudo().get_param('keralariders_logistics.logistics_upi_id')
                 if not upi_id:
                     request.session['error'] = "UPI recharge is not configured. Please contact the administrator."
@@ -251,26 +255,18 @@ class LogisticsPortal(CustomerPortal):
             wallet = request.env['logistics.wallet'].search([('seller_id', '=', seller.id)], limit=1)
             amount = float(post.get('amount', 0))
             if amount > 0 and wallet:
-                cutoff = fields.Datetime.now() - timedelta(seconds=15)
-                duplicate = request.env['logistics.wallet.recharge.request'].search([
-                    ('seller_id', '=', seller.id),
-                    ('wallet_id', '=', wallet.id),
-                    ('requested_amount', '=', amount),
-                    ('state', '=', 'pending_approval'),
-                    ('request_date', '>=', cutoff),
-                ], limit=1)
-                if duplicate:
+                Request = request.env['logistics.wallet.recharge.request']
+                try:
+                    Request.create({
+                        'seller_id': seller.id,
+                        'wallet_id': wallet.id,
+                        'requested_amount': amount,
+                    })
                     request.session['success'] = "Your transaction will be manually verified from the backend. Please wait for verification."
-                else:
-                    try:
-                        request.env['logistics.wallet.recharge.request'].create({
-                            'seller_id': seller.id,
-                            'wallet_id': wallet.id,
-                            'requested_amount': amount,
-                        })
-                        request.session['success'] = "Your transaction will be manually verified from the backend. Please wait for verification."
-                    except AccessError:
-                        request.session['error'] = "Unable to submit your recharge request. Please contact support."
+                except UserError as exc:
+                    request.session['error'] = exc.args[0] if exc.args else str(exc)
+                except AccessError:
+                    request.session['error'] = "Unable to submit your recharge request. Please contact support."
         elif seller:
             # Duplicate or stale confirm — do not create another recharge request.
             request.session['success'] = "Your transaction will be manually verified from the backend. Please wait for verification."

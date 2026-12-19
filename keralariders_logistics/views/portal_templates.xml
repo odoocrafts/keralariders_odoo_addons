@@ -130,6 +130,12 @@
             <t t-call="portal.portal_searchbar">
                 <t t-set="title">Wallet Transactions</t>
             </t>
+            <t t-if="error">
+                <div class="alert alert-danger mt-3" role="alert"><t t-esc="error"/></div>
+            </t>
+            <t t-if="success">
+                <div class="alert alert-success mt-3" role="alert"><t t-esc="success"/></div>
+            </t>
             
             <div class="row mt-4 mb-5">
                 <div class="col-md-4">
@@ -284,23 +290,29 @@
                                 form.dataset.submitted = '1';
                                 var paidBtn = document.getElementById('wallet_recharge_paid_btn');
                                 var cancelBtn = document.getElementById('wallet_recharge_cancel_btn');
-                                if (paidBtn) {
-                                    paidBtn.disabled = true;
-                                    paidBtn.setAttribute('aria-busy', 'true');
-                                    var label = paidBtn.querySelector('.o_recharge_paid_label');
-                                    var loading = paidBtn.querySelector('.o_recharge_paid_loading');
-                                    if (label) {
-                                        label.classList.add('d-none');
+                                // Disable after this submit has started. Disabling
+                                // the button inside the submit handler can cancel
+                                // the first post on some phones, which is what
+                                // made a second tap look necessary.
+                                window.setTimeout(function () {
+                                    if (paidBtn) {
+                                        paidBtn.disabled = true;
+                                        paidBtn.setAttribute('aria-busy', 'true');
+                                        var label = paidBtn.querySelector('.o_recharge_paid_label');
+                                        var loading = paidBtn.querySelector('.o_recharge_paid_loading');
+                                        if (label) {
+                                            label.classList.add('d-none');
+                                        }
+                                        if (loading) {
+                                            loading.classList.remove('d-none');
+                                        }
                                     }
-                                    if (loading) {
-                                        loading.classList.remove('d-none');
+                                    if (cancelBtn) {
+                                        cancelBtn.classList.add('disabled', 'pe-none');
+                                        cancelBtn.setAttribute('aria-disabled', 'true');
+                                        cancelBtn.setAttribute('tabindex', '-1');
                                     }
-                                }
-                                if (cancelBtn) {
-                                    cancelBtn.classList.add('disabled', 'pe-none');
-                                    cancelBtn.setAttribute('aria-disabled', 'true');
-                                    cancelBtn.setAttribute('tabindex', '-1');
-                                }
+                                }, 0);
                             });
                         })();
                     </script>
