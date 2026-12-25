@@ -19,6 +19,10 @@ from . import indiapost_common as ipc
 
 _logger = logging.getLogger(__name__)
 
+# Per-worker memo so a cache write that loses a race does not force every
+# following page on that worker to probe India Post again.
+_AVAILABILITY_MEMO = {}
+
 # Hosts from the Department of Posts integration documents. Paths are the same
 # in both environments; only the host changes. Sandbox stays the install
 # default so a fresh copy cannot accidentally hit production.
@@ -300,21 +304,47 @@ class IndiapostClient(models.AbstractModel):
         }
 
     @api.model
+    def _ip_memo_availability(self, status):
+        _AVAILABILITY_MEMO[self.env.cr.dbname] = {
+            'until': time.time() + AVAILABILITY_TTL_S,
+            'status': dict(status),
+        }
+
+    @api.model
+    def _ip_cached_availability(self):
+        memo = _AVAILABILITY_MEMO.get(self.env.cr.dbname)
+        if memo and time.time() < memo['until']:
+            return dict(memo['status'])
+        return None
+
+    @api.model
     def _ip_write_availability(self, public_down, api_down, reason, checked_at):
-        params = self.env['ir.config_parameter'].sudo()
         down = bool(public_down or api_down)
-        params.set_param(AVAILABILITY_PARAM_DOWN, '1' if down else '0')
-        params.set_param(AVAILABILITY_PARAM_PUBLIC, '1' if public_down else '0')
-        params.set_param(AVAILABILITY_PARAM_API, '1' if api_down else '0')
-        params.set_param(AVAILABILITY_PARAM_REASON, reason or '')
-        params.set_param(AVAILABILITY_PARAM_CHECKED, '%.3f' % float(checked_at or 0))
-        return {
+        result = {
             'down': down,
             'reason': reason or '',
             'checked_at': float(checked_at or 0),
             'public_down': bool(public_down),
             'api_down': bool(api_down),
         }
+        try:
+            # A lost race must not abort the seller page that triggered the probe.
+            with self.env.cr.savepoint():
+                params = self.env['ir.config_parameter'].sudo()
+                params.set_param(AVAILABILITY_PARAM_DOWN, '1' if down else '0')
+                params.set_param(AVAILABILITY_PARAM_PUBLIC, '1' if public_down else '0')
+                params.set_param(AVAILABILITY_PARAM_API, '1' if api_down else '0')
+                params.set_param(AVAILABILITY_PARAM_REASON, reason or '')
+                params.set_param(
+                    AVAILABILITY_PARAM_CHECKED, '%.3f' % float(checked_at or 0),
+                )
+        except Exception as exc:
+            if not ipc.ip_db_concurrency_failure(exc):
+                raise
+            _logger.info(
+                'India Post availability cache write skipped after a concurrent update.')
+        self._ip_memo_availability(result)
+        return result
 
     @api.model
     def _ip_probe_http(self, url, is_down_status):
@@ -368,8 +398,12 @@ class IndiapostClient(models.AbstractModel):
                 'public_down': False,
                 'api_down': False,
             }
+        memo = self._ip_cached_availability()
+        if memo:
+            return memo
         cached = self._ip_read_availability_cache()
         if cached:
+            self._ip_memo_availability(cached)
             return cached
         return self._ip_probe_availability()
 
