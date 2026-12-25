@@ -162,6 +162,13 @@ class Order(models.Model):
             raise UserError("Only draft orders can request pickup.")
 
         shipments = self.shipment_ids
+        # India Post confirm must stop before a re-quote or a wallet debit.
+        # A stored quote would otherwise let a draft be charged while India
+        # Post cannot book it.
+        if shipments.filtered(lambda shipment: (
+                shipment.fulfilment_method == 'indiapost'
+                and shipment.state != 'cancelled')):
+            self.env['logistics.indiapost.client']._ip_require_available()
         # Refresh every price before the first debit. A quote that cannot be
         # fetched stops here, while the wallet is still untouched.
         shipments._kx_prepare_delivery_charge_debit()

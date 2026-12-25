@@ -41,3 +41,4 @@ from . import test_portal_print_ready
 from . import test_newest_first_order
 from . import test_kx_poster_tariff
 from . import test_kx_network_ops
+from . import test_indiapost_outage

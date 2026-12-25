@@ -7,6 +7,7 @@
             <t t-call="portal.portal_searchbar">
                 <t t-set="title">Orders</t>
             </t>
+            <t t-call="keralariders_logistics.portal_indiapost_outage_banner"/>
             <!-- Outside portal_searchbar so the buttons are not folded into
                  the mobile hamburger (#o_portal_navbar_content). -->
             <div class="kx-portal-order-actions d-grid d-md-flex flex-wrap gap-2 mb-3">
@@ -185,6 +186,8 @@
     <!-- Order Detail View -->
     <template id="portal_my_order_detail" name="Order Detail">
         <t t-call="portal.portal_layout">
+            <t t-set="kx_ip_outage" t-value="bool(request.env['logistics.indiapost.client'].sudo()._ip_seller_outage_banner())"/>
+            <t t-call="keralariders_logistics.portal_indiapost_outage_banner"/>
             <t t-if="error">
                 <div class="alert alert-danger" role="alert"><t t-esc="error"/></div>
             </t>
@@ -263,6 +266,9 @@
                             <div class="d-grid d-sm-block">
                                 <t t-if="wallet.balance &lt; order.total_charges">
                                     <a href="/my/wallet" class="btn btn-warning">Recharge Wallet</a>
+                                </t>
+                                <t t-elif="kx_ip_outage">
+                                    <span class="text-muted">Confirm pickup is paused until India Post is back.</span>
                                 </t>
                                 <t t-else="">
                                     <t t-set="pickup_confirm_amount"
@@ -412,6 +418,7 @@
          more can be added from the order detail while the order is a draft. -->
     <template id="portal_my_order_manual" name="Add Order">
         <t t-call="portal.portal_layout">
+            <t t-call="keralariders_logistics.portal_indiapost_outage_banner"/>
             <t t-if="error">
                 <div class="alert alert-danger" role="alert"><t t-esc="error"/></div>
             </t>
@@ -463,6 +470,7 @@
     <!-- Add another shipment to a draft order -->
     <template id="portal_my_order_shipment_new" name="Add Shipment to Order">
         <t t-call="portal.portal_layout">
+            <t t-call="keralariders_logistics.portal_indiapost_outage_banner"/>
             <t t-if="error">
                 <div class="alert alert-danger" role="alert"><t t-esc="error"/></div>
             </t>
@@ -492,6 +500,7 @@
     <!-- New Order Form (Bulk Upload) -->
     <template id="portal_my_order_new" name="New Order">
         <t t-call="portal.portal_layout">
+            <t t-call="keralariders_logistics.portal_indiapost_outage_banner"/>
             <t t-if="error">
                 <div class="alert alert-danger" role="alert"><t t-esc="error"/></div>
             </t>

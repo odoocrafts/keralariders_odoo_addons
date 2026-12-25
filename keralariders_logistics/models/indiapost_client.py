@@ -5,7 +5,7 @@ timeouts, retries, credential redaction, logging and the translation of API
 errors into Odoo user-facing errors. No other model should import ``requests``.
 """
 
-from odoo import api, fields, models, _
+from odoo import api, fields, models, modules, _
 from odoo.exceptions import UserError
 
 import json
@@ -61,6 +61,27 @@ RETRY_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
 RETRY_BACKOFF_S = (0.5, 1.5)
 
 CONFIG_PREFIX = 'keralariders_logistics.'
+
+# Public website outage and booking-API outage are separate events. The
+# seller gate treats either one as India Post being unavailable.
+PUBLIC_SITE_URL = 'https://www.indiapost.gov.in/'
+AVAILABILITY_TTL_S = 60
+AVAILABILITY_PROBE_TIMEOUT = (5, 8)
+API_DOWN_STATUSES = frozenset({0, 502, 503, 504})
+AVAILABILITY_PARAM_DOWN = CONFIG_PREFIX + 'indiapost_availability_down'
+AVAILABILITY_PARAM_REASON = CONFIG_PREFIX + 'indiapost_availability_reason'
+AVAILABILITY_PARAM_CHECKED = CONFIG_PREFIX + 'indiapost_availability_checked_at'
+AVAILABILITY_PARAM_PUBLIC = CONFIG_PREFIX + 'indiapost_availability_public_down'
+AVAILABILITY_PARAM_API = CONFIG_PREFIX + 'indiapost_availability_api_down'
+IP_OUTAGE_MESSAGE = (
+    'India Post’s booking system is unavailable right now. Your order is still '
+    'a draft and your wallet has not been charged. You can save drafts, and '
+    'confirm pickup once India Post is back.'
+)
+IP_OUTAGE_BOOK_MESSAGE = (
+    'India Post’s booking system is unavailable right now. Booking will resume '
+    'once India Post is back. Your wallet has not been charged again.'
+)
 
 # Settings and their defaults. Read through _ip_settings so every consumer sees
 # the same normalised dictionary.
@@ -230,6 +251,189 @@ class IndiapostClient(models.AbstractModel):
             and settings['indiapost_username']
             and settings['indiapost_password']
         )
+
+    # ------------------------------------------------------------------
+    # Availability
+    # ------------------------------------------------------------------
+    @api.model
+    def _ip_outage_message(self):
+        return _(IP_OUTAGE_MESSAGE)
+
+    @api.model
+    def _ip_outage_book_message(self):
+        return _(IP_OUTAGE_BOOK_MESSAGE)
+
+    @api.model
+    def _ip_availability_probes_enabled(self):
+        """Live probes stay off in tests so pickup does not depend on India Post.
+
+        Tests that need an outage mock :meth:`_ip_service_status`.
+        """
+        return not modules.module.current_test
+
+    @api.model
+    def _ip_truthy_param(self, value):
+        return str(value or '').strip().lower() in ('1', 'true', 't', 'yes')
+
+    @api.model
+    def _ip_read_availability_cache(self, allow_stale=False):
+        params = self.env['ir.config_parameter'].sudo()
+        try:
+            checked_at = float(params.get_param(AVAILABILITY_PARAM_CHECKED) or 0)
+        except (TypeError, ValueError):
+            checked_at = 0.0
+        if not checked_at:
+            return None
+        if not allow_stale and (time.time() - checked_at) > AVAILABILITY_TTL_S:
+            return None
+        public_down = self._ip_truthy_param(params.get_param(AVAILABILITY_PARAM_PUBLIC))
+        api_down = self._ip_truthy_param(params.get_param(AVAILABILITY_PARAM_API))
+        down = self._ip_truthy_param(params.get_param(AVAILABILITY_PARAM_DOWN))
+        if not down:
+            down = public_down or api_down
+        return {
+            'down': down,
+            'reason': params.get_param(AVAILABILITY_PARAM_REASON) or '',
+            'checked_at': checked_at,
+            'public_down': public_down,
+            'api_down': api_down,
+        }
+
+    @api.model
+    def _ip_write_availability(self, public_down, api_down, reason, checked_at):
+        params = self.env['ir.config_parameter'].sudo()
+        down = bool(public_down or api_down)
+        params.set_param(AVAILABILITY_PARAM_DOWN, '1' if down else '0')
+        params.set_param(AVAILABILITY_PARAM_PUBLIC, '1' if public_down else '0')
+        params.set_param(AVAILABILITY_PARAM_API, '1' if api_down else '0')
+        params.set_param(AVAILABILITY_PARAM_REASON, reason or '')
+        params.set_param(AVAILABILITY_PARAM_CHECKED, '%.3f' % float(checked_at or 0))
+        return {
+            'down': down,
+            'reason': reason or '',
+            'checked_at': float(checked_at or 0),
+            'public_down': bool(public_down),
+            'api_down': bool(api_down),
+        }
+
+    @api.model
+    def _ip_probe_http(self, url, is_down_status):
+        """Return ``(down, reason)``. Reasons never include credentials."""
+        try:
+            response = requests.get(
+                url,
+                timeout=AVAILABILITY_PROBE_TIMEOUT,
+                allow_redirects=True,
+                headers={'User-Agent': 'KeralaXpress-availability-probe'},
+            )
+        except requests.exceptions.RequestException:
+            return True, 'unreachable'
+        if is_down_status(response.status_code):
+            return True, 'HTTP %s' % response.status_code
+        return False, ''
+
+    @api.model
+    def _ip_probe_availability(self):
+        """Probe the public site and the configured booking API host."""
+        public_down, public_reason = self._ip_probe_http(
+            PUBLIC_SITE_URL, lambda status: status >= 500,
+        )
+        settings = self._ip_settings()
+        api_url = (settings.get('indiapost_base_url') or DEFAULT_BASE_URL).rstrip('/')
+        api_down, api_reason = self._ip_probe_http(
+            api_url, lambda status: status in (502, 503, 504),
+        )
+        reasons = []
+        if public_down:
+            reasons.append('public site %s' % public_reason)
+        if api_down:
+            reasons.append('booking API %s' % api_reason)
+        reason = '; '.join(reasons)
+        if public_down or api_down:
+            _logger.warning('India Post marked unavailable: %s', reason)
+        else:
+            _logger.info('India Post availability probe succeeded.')
+        return self._ip_write_availability(
+            public_down, api_down, reason, time.time(),
+        )
+
+    @api.model
+    def _ip_service_status(self):
+        """Cached India Post availability. ``down`` is True during an outage."""
+        if not self._ip_availability_probes_enabled():
+            return {
+                'down': False,
+                'reason': '',
+                'checked_at': 0.0,
+                'public_down': False,
+                'api_down': False,
+            }
+        cached = self._ip_read_availability_cache()
+        if cached:
+            return cached
+        return self._ip_probe_availability()
+
+    @api.model
+    def _ip_note_api_status(self, status):
+        """Record a real India Post API result without clearing a site outage.
+
+        Status 0 or 502–504 marks the booking API down. Any other HTTP answer,
+        including 401 and 404, means the API host responded. A public-site
+        outage stays down until the public probe succeeds.
+        """
+        if not self._ip_availability_probes_enabled():
+            return
+        try:
+            status = int(status or 0)
+        except (TypeError, ValueError):
+            status = 0
+        api_down = status in API_DOWN_STATUSES
+        cached = self._ip_read_availability_cache(allow_stale=True) or {}
+        public_down = bool(cached.get('public_down'))
+        if api_down:
+            reason = 'booking API HTTP %s' % status if status else 'booking API unreachable'
+            if public_down and cached.get('reason'):
+                reason = '%s; %s' % (cached.get('reason'), reason)
+            self._ip_write_availability(public_down, True, reason, time.time())
+            return
+        # Host answered. Keep the previous probe time so a public-site outage
+        # is rechecked on the normal cache schedule.
+        checked_at = cached.get('checked_at') or 0.0
+        reason = cached.get('reason') or ''
+        if public_down:
+            reason = reason or 'public site unavailable'
+        else:
+            reason = ''
+        self._ip_write_availability(public_down, False, reason, checked_at)
+
+    @api.model
+    def _ip_require_available(self):
+        status = self._ip_service_status()
+        if status.get('down'):
+            raise UserError(self._ip_outage_message())
+        return status
+
+    @api.model
+    def _ip_require_booking_available(self):
+        status = self._ip_service_status()
+        if status.get('down'):
+            raise UserError(self._ip_outage_book_message())
+        return status
+
+    @api.model
+    def _ip_seller_outage_banner(self):
+        """Banner text for the logged-in India Post seller, or False."""
+        if self.env.user._is_public():
+            return False
+        seller = self.env['logistics.seller'].sudo().search([
+            ('partner_id', '=', self.env.user.partner_id.id),
+        ], limit=1)
+        if not seller or not seller._ip_uses_indiapost():
+            return False
+        status = self.sudo()._ip_service_status()
+        if not status.get('down'):
+            return False
+        return self._ip_outage_message()
 
     @api.model
     def _ip_require_configured(self):
@@ -430,6 +634,7 @@ class IndiapostClient(models.AbstractModel):
                 log_vals, success=False, http_status=0,
                 error_message='%s: %r' % (message, last_error),
             ))
+            self._ip_note_api_status(0)
             raise IndiapostApiError(message, status=0, endpoint=path)
 
         content = response.content or b''
@@ -462,6 +667,7 @@ class IndiapostClient(models.AbstractModel):
             correlation_id=(payload or {}).get('correlation_id')
             if isinstance(payload, dict) else '',
         ))
+        self._ip_note_api_status(parsed.status)
         if error:
             raise error
         return parsed

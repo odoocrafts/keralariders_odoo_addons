@@ -163,6 +163,12 @@ class Order(models.Model):
         shipments = self._ip_indiapost_shipments()
         if not shipments:
             return []
+        if self.env['logistics.indiapost.client']._ip_service_status().get('down'):
+            _logger.info(
+                'India Post autobook skipped for order %s: booking system unavailable.',
+                self.name,
+            )
+            return []
 
         bookable = shipments._ip_bookable()
         if bookable:
@@ -217,6 +223,10 @@ class Order(models.Model):
         Client = self.env['logistics.indiapost.client']
         if not Client._ip_is_configured():
             _logger.info('India Post autobook cron skipped: not configured.')
+            return 0
+        if Client._ip_service_status().get('down'):
+            _logger.info(
+                'India Post autobook cron skipped: booking system unavailable.')
             return 0
 
         Shipment = self.env['logistics.shipment'].sudo()
@@ -317,6 +327,7 @@ class Order(models.Model):
     def action_indiapost_book_order(self):
         """Book every unbooked India Post shipment in this order in one call."""
         self.ensure_one()
+        self.env['logistics.indiapost.client']._ip_require_booking_available()
         shipments = self._ip_indiapost_shipments()
         if not shipments:
             raise UserError(_(

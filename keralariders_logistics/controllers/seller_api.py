@@ -230,6 +230,8 @@ class SellerApiController(http.Controller):
             return 'not_serviceable', 400
         if 'only draft' in lower or 'not eligible' in lower or 'can only request' in lower:
             return 'not_eligible', 409
+        if 'india post' in lower and 'unavailable' in lower:
+            return 'indiapost_unavailable', 503
         return 'validation_error', 400
 
     def _portal(self):
@@ -601,6 +603,14 @@ class SellerApiController(http.Controller):
         book = payload.get('book', True)
         if isinstance(book, str):
             book = book.strip().lower() not in ('0', 'false', 'no')
+        outage_message = False
+        if book and seller._ip_uses_indiapost():
+            Client = request.env['logistics.indiapost.client'].sudo()
+            if Client._ip_service_status().get('down'):
+                # Keep the draft. Confirming now would debit the wallet and
+                # then fail to book.
+                book = False
+                outage_message = Client._ip_outage_message()
 
         post = self._payload_to_post(payload)
         pickup_date = (post.get('pickup_date') or '').strip() or fields.Date.context_today(
@@ -646,6 +656,10 @@ class SellerApiController(http.Controller):
         data['wallet_debited'] = bool(book and shipment.wallet_transaction_id)
         if book and shipment.wallet_transaction_id:
             data['wallet_debit'] = abs(shipment.wallet_transaction_id.amount)
+        if outage_message:
+            data['booked'] = False
+            data['wallet_debited'] = False
+            data['message'] = outage_message
         body = {'ok': True, 'data': data}
         self._store_idempotency(
             seller, fingerprint, 201, body, shipment=shipment,
@@ -702,23 +716,29 @@ class SellerApiController(http.Controller):
             if not ordered_ids:
                 return self._err('validation_error', 'Choose at least one airway bill.')
             shipments = request.env['logistics.shipment'].sudo().browse(ordered_ids)
-            if shipments.portal_awb_print_state() != 'ready':
+            ready = shipments.filtered(lambda shipment: shipment._portal_awb_print_state_one() == 'ready')
+            pending = [shipment.name for shipment in shipments if shipment not in ready]
+            if not ready:
+                detail = ', '.join(pending) or 'the selected airway bills'
                 return self._err(
                     'not_ready',
-                    'One of the shipping labels is not ready to print yet.',
+                    'These shipping labels are not ready to print yet: %s.' % detail,
                     status=409,
                     extra_headers=self._rate_headers(),
                 )
             paper = payload.get('paper') or '100x150'
             xmlid = request.env['logistics.shipment']._awb_report_xmlid_for_paper(paper)
             pdf, _report_type = request.env['ir.actions.report'].sudo()._render_qweb_pdf(
-                xmlid, res_ids=shipments.ids,
+                xmlid, res_ids=ready.ids,
             )
-            return request.make_response(pdf, headers=[
+            headers = [
                 ('Content-Type', 'application/pdf'),
                 ('Content-Disposition', 'inline; filename="KeralaXpress-labels.pdf"'),
                 ('Cache-Control', 'no-store'),
-            ])
+            ]
+            if pending:
+                headers.append(('X-KX-Not-Ready', ','.join(pending)))
+            return request.make_response(pdf, headers=headers)
         return self._dispatch(API_PREFIX + '/shipments/labels', handler)
 
     @http.route(
@@ -800,6 +820,15 @@ class SellerApiController(http.Controller):
                     'Pickup can only be requested while the order is still a draft.',
                     status=409,
                 )
+            if shipment.fulfilment_method == 'indiapost':
+                Client = request.env['logistics.indiapost.client'].sudo()
+                if Client._ip_service_status().get('down'):
+                    return self._err(
+                        'indiapost_unavailable',
+                        Client._ip_outage_message(),
+                        status=503,
+                        extra_headers=self._rate_headers(),
+                    )
             order.sudo().action_request_pickup()
             return self._ok({
                 **self._shipment_data(shipment, include_events=True),

@@ -2122,6 +2122,7 @@ class Shipment(models.Model):
         another one. Concurrent clicks wait on a row lock, then see the
         stored article / in-flight flag and return without posting again.
         """
+        self.env['logistics.indiapost.client']._ip_require_booking_available()
         if self.ids:
             self.env.cr.execute(
                 'SELECT id FROM logistics_shipment WHERE id IN %s FOR UPDATE',
