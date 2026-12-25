@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_logistics_seller_survey_list" model="ir.ui.view">
+        <field name="name">logistics.seller.survey.list</field>
+        <field name="model">logistics.seller.survey</field>
+        <field name="arch" type="xml">
+            <list string="Seller Surveys" create="false" default_order="submitted_on desc, id desc">
+                <field name="seller_id"/>
+                <field name="monthly_order_slab"/>
+                <field name="has_website"/>
+                <field name="website_url"/>
+                <field name="store_url"/>
+                <field name="instagram_personal"/>
+                <field name="instagram_store"/>
+                <field name="submitted_on"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_logistics_seller_survey_form" model="ir.ui.view">
+        <field name="name">logistics.seller.survey.form</field>
+        <field name="model">logistics.seller.survey</field>
+        <field name="arch" type="xml">
+            <form string="Seller Survey" create="false">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="seller_id" readonly="1"/>
+                            <field name="monthly_order_slab" readonly="1"/>
+                            <field name="has_website" readonly="1"/>
+                            <field name="website_url" readonly="1" widget="url"/>
+                            <field name="store_url" readonly="1" widget="url"/>
+                        </group>
+                        <group>
+                            <field name="instagram_personal" readonly="1" widget="url"/>
+                            <field name="instagram_store" readonly="1" widget="url"/>
+                            <field name="submitted_on" readonly="1"/>
+                        </group>
+                    </group>
+                    <group string="Day-to-day operations issues">
+                        <field name="operations_issues" readonly="1" nolabel="1"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_logistics_seller_survey_search" model="ir.ui.view">
+        <field name="name">logistics.seller.survey.search</field>
+        <field name="model">logistics.seller.survey</field>
+        <field name="arch" type="xml">
+            <search string="Seller Surveys">
+                <field name="seller_id"/>
+                <field name="website_url"/>
+                <field name="store_url"/>
+                <field name="instagram_personal"/>
+                <field name="instagram_store"/>
+                <filter string="Has website" name="has_website" domain="[('has_website', '=', 'yes')]"/>
+                <filter string="No website" name="no_website" domain="[('has_website', '=', 'no')]"/>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_logistics_seller_survey" model="ir.actions.act_window">
+        <field name="name">Seller Surveys</field>
+        <field name="res_model">logistics.seller.survey</field>
+        <field name="view_mode">list,form</field>
+        <field name="search_view_id" ref="view_logistics_seller_survey_search"/>
+        <field name="context">{'create': 0}</field>
+    </record>
+
+    <menuitem id="menu_logistics_seller_survey"
+              parent="menu_logistics_partners"
+              name="Seller Surveys"
+              action="action_logistics_seller_survey"
+              sequence="2"
+              groups="keralariders_logistics.group_logistics_admin,keralariders_logistics.group_staff_sellers"/>
+</odoo>

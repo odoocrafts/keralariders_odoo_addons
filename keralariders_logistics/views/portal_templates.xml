@@ -33,6 +33,12 @@
         <xpath expr="//div[hasclass('o_portal_docs')]" position="inside">
             <t t-if="is_seller">
                 <t t-call="keralariders_logistics.portal_indiapost_outage_banner"/>
+                <t t-if="survey_pending">
+                    <div class="alert alert-info" role="alert">
+                        Please take a minute to fill the seller survey. It is optional, and you can keep using orders, shipments, and wallet without it.
+                        <a href="/my/survey" class="alert-link">Open survey</a>
+                    </div>
+                </t>
                 <t t-call="keralariders_logistics.logistics_portal_card">
                     <t t-set="title">My Orders</t>
                     <t t-set="url" t-value="'/my/orders'"/>
@@ -67,6 +73,13 @@
                     <t t-set="count_text" t-value="seller_bank_hint if seller_bank_hint else ' '"/>
                     <t t-set="icon" t-value="'/keralariders_logistics/static/src/img/bank.svg'"/>
                     <t t-set="text">Update account used for COD settlements</t>
+                </t>
+                <t t-call="keralariders_logistics.logistics_portal_card">
+                    <t t-set="title">Survey</t>
+                    <t t-set="url" t-value="'/my/survey'"/>
+                    <t t-set="count_text" t-value="survey_card_hint if survey_card_hint else ' '"/>
+                    <t t-set="icon" t-value="'/keralariders_logistics/static/src/img/survey.svg'"/>
+                    <t t-set="text">Monthly orders, website, store, and operations issues</t>
                 </t>
                 <t t-call="keralariders_logistics.logistics_portal_card">
                     <t t-set="title">Charge Calculator</t>
@@ -104,6 +117,9 @@
             </li>
             <li t-if="page_name == 'bank'" class="breadcrumb-item">
                 Bank Account
+            </li>
+            <li t-if="page_name == 'survey'" class="breadcrumb-item">
+                Survey
             </li>
             <li t-if="page_name in ('order', 'order_new', 'order_manual', 'order_shipment_new')" t-attf-class="breadcrumb-item #{'active ' if not order else ''}">
                 <a t-if="page_name in ('order_new', 'order_manual', 'order_shipment_new')" t-attf-href="/my/orders?{{ keep_query() }}">Orders</a>
@@ -616,6 +632,118 @@
                             </t>
                         </tbody>
                     </t>
+                </div>
+            </div>
+        </t>
+    </template>
+
+    <!-- Optional seller survey -->
+    <template id="portal_my_survey" name="Seller Survey">
+        <t t-call="portal.portal_layout">
+            <t t-set="breadcrumbs_searchbar" t-value="True"/>
+
+            <div class="kx-survey">
+                <t t-if="error">
+                    <div class="alert alert-danger kx-survey-alert" role="alert"><t t-esc="error"/></div>
+                </t>
+                <t t-if="success">
+                    <div class="alert alert-success kx-survey-alert" role="alert"><t t-esc="success"/></div>
+                </t>
+
+                <div class="kx-survey-card">
+                    <div class="kx-survey-hero">
+                        <div class="kx-survey-hero-icon" aria-hidden="true">
+                            <img src="/keralariders_logistics/static/src/img/survey.svg" alt=""/>
+                        </div>
+                        <div>
+                            <h1 class="kx-survey-title">Seller Survey</h1>
+                            <p class="kx-survey-lead">
+                                Optional. Tell us about your monthly orders, website,
+                                store, and any day-to-day operations issues.
+                            </p>
+                        </div>
+                    </div>
+
+                    <form action="/my/survey" method="post" id="seller_survey_form" class="kx-survey-form">
+                        <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
+
+                        <fieldset class="kx-survey-block">
+                            <legend class="kx-survey-label">Monthly order volume</legend>
+                            <p class="kx-survey-help">Orders or parcels you receive in a typical month.</p>
+                            <div class="kx-survey-slabs" role="radiogroup" aria-label="Monthly order volume">
+                                <t t-foreach="survey_slabs" t-as="slab">
+                                    <label class="kx-survey-chip">
+                                        <input type="radio" name="monthly_order_slab"
+                                               t-att-id="'monthly_order_slab_' + slab[0]"
+                                               t-att-value="slab[0]" required="required"
+                                               t-att-checked="'checked' if form_monthly_order_slab == slab[0] else None"/>
+                                        <span><t t-esc="slab[1]"/></span>
+                                    </label>
+                                </t>
+                            </div>
+                        </fieldset>
+
+                        <fieldset class="kx-survey-block">
+                            <legend class="kx-survey-label">Do you have a website?</legend>
+                            <div class="kx-survey-choice" role="radiogroup" aria-label="Do you have a website?">
+                                <label class="kx-survey-chip kx-survey-chip-choice">
+                                    <input type="radio" name="has_website" id="has_website_yes"
+                                           value="yes" required="required"
+                                           t-att-checked="'checked' if form_has_website == 'yes' else None"/>
+                                    <span>Yes</span>
+                                </label>
+                                <label class="kx-survey-chip kx-survey-chip-choice">
+                                    <input type="radio" name="has_website" id="has_website_no"
+                                           value="no" required="required"
+                                           t-att-checked="'checked' if form_has_website == 'no' else None"/>
+                                    <span>No</span>
+                                </label>
+                            </div>
+                        </fieldset>
+
+                        <div class="kx-survey-block kx-survey-website-url" id="survey_website_url_wrap">
+                            <label class="kx-survey-label" for="website_url">Website URL</label>
+                            <input type="text" name="website_url" id="website_url" class="form-control kx-survey-input"
+                                   placeholder="example.com" inputmode="url" autocomplete="url"
+                                   t-att-value="form_website_url or ''"/>
+                            <div class="kx-survey-help">Required if you have a website. https:// is optional.</div>
+                        </div>
+
+                        <div class="kx-survey-block">
+                            <label class="kx-survey-label" for="store_url">Store URL <span>optional</span></label>
+                            <input type="text" name="store_url" id="store_url" class="form-control kx-survey-input"
+                                   placeholder="yourshop.example.com" inputmode="url" autocomplete="url"
+                                   t-att-value="form_store_url or ''"/>
+                        </div>
+
+                        <div class="kx-survey-grid">
+                            <div class="kx-survey-block">
+                                <label class="kx-survey-label" for="instagram_personal">Personal Instagram <span>optional</span></label>
+                                <input type="text" name="instagram_personal" id="instagram_personal" class="form-control kx-survey-input"
+                                       placeholder="@yourname or instagram.com/yourname" autocomplete="off"
+                                       t-att-value="form_instagram_personal or ''"/>
+                            </div>
+                            <div class="kx-survey-block">
+                                <label class="kx-survey-label" for="instagram_store">Store Instagram <span>optional</span></label>
+                                <input type="text" name="instagram_store" id="instagram_store" class="form-control kx-survey-input"
+                                       placeholder="@yourstore or instagram.com/yourstore" autocomplete="off"
+                                       t-att-value="form_instagram_store or ''"/>
+                            </div>
+                        </div>
+
+                        <div class="kx-survey-block">
+                            <label class="kx-survey-label" for="operations_issues">Day-to-day operations issues <span>optional</span></label>
+                            <textarea name="operations_issues" id="operations_issues" class="form-control kx-survey-input kx-survey-textarea" rows="5"
+                                      placeholder="Issues you face in day-to-day operations, not limited to KeralaXpress"><t t-esc="form_operations_issues or ''"/></textarea>
+                        </div>
+
+                        <div class="kx-survey-actions">
+                            <button type="submit" class="btn btn-primary kx-survey-save" id="seller_survey_submit_btn">
+                                Save Survey
+                            </button>
+                            <a href="/my" class="btn btn-outline-secondary kx-survey-back">Back to My account</a>
+                        </div>
+                    </form>
                 </div>
             </div>
         </t>

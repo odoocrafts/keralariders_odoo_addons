@@ -15,6 +15,9 @@ from odoo.addons.keralariders_logistics.models.indiapost_client import (
 from odoo.addons.keralariders_logistics.models.seller import (
     COD_LEDGER_TRANSFER_TYPES,
 )
+from odoo.addons.keralariders_logistics.models.seller_survey import (
+    MONTHLY_ORDER_SLABS,
+)
 from odoo.addons.keralariders_logistics.models.whatsapp_order_paste import (
     WHATSAPP_ORDER_LIMIT,
     WHATSAPP_ORDER_TEMPLATE,
@@ -114,6 +117,12 @@ class LogisticsPortal(CustomerPortal):
 
             acct = (seller.bank_account_number or '').strip()
             values['seller_bank_hint'] = ('•••• %s' % acct[-4:]) if acct else ' '
+
+            survey = request.env['logistics.seller.survey'].sudo().search(
+                [('seller_id', '=', seller.id)], limit=1
+            )
+            values['survey_pending'] = not bool(survey)
+            values['survey_card_hint'] = 'Submitted' if survey else 'Pending'
 
         delivery_executive = request.env['logistics.delivery.executive'].sudo().search([('user_id', '=', request.env.user.id)], limit=1)
         values['is_delivery_executive'] = bool(delivery_executive)
@@ -3763,6 +3772,52 @@ class LogisticsPortal(CustomerPortal):
         except (UserError, AccessError, ValidationError) as e:
             request.session['error'] = str(e)
         return request.redirect('/my/bank')
+
+    # -------------------------------------------------------------------------
+    # Optional seller survey
+    # -------------------------------------------------------------------------
+    @http.route(['/my/survey'], type='http', auth='user', website=True, methods=['GET', 'POST'])
+    def portal_my_survey(self, **post):
+        seller = self._portal_seller()
+        if not seller:
+            return request.redirect('/my')
+        Survey = request.env['logistics.seller.survey']
+        if request.httprequest.method == 'POST':
+            try:
+                Survey.save_for_seller(seller, post)
+                request.session['success'] = _('Survey saved. You can update these answers later.')
+            except (UserError, AccessError, ValidationError) as e:
+                request.session['error'] = str(e)
+                request.session['survey_form'] = {
+                    'monthly_order_slab': post.get('monthly_order_slab') or '',
+                    'has_website': post.get('has_website') or '',
+                    'website_url': post.get('website_url') or '',
+                    'store_url': post.get('store_url') or '',
+                    'instagram_personal': post.get('instagram_personal') or '',
+                    'instagram_store': post.get('instagram_store') or '',
+                    'operations_issues': post.get('operations_issues') or '',
+                }
+            return request.redirect('/my/survey')
+
+        survey = Survey.sudo().search([('seller_id', '=', seller.id)], limit=1)
+        form = request.session.pop('survey_form', None) or {}
+        values = self._prepare_portal_layout_values()
+        values.update({
+            'page_name': 'survey',
+            'seller': seller,
+            'survey': survey,
+            'survey_slabs': MONTHLY_ORDER_SLABS,
+            'form_monthly_order_slab': form.get('monthly_order_slab', survey.monthly_order_slab or ''),
+            'form_has_website': form.get('has_website', survey.has_website or ''),
+            'form_website_url': form.get('website_url', survey.website_url or ''),
+            'form_store_url': form.get('store_url', survey.store_url or ''),
+            'form_instagram_personal': form.get('instagram_personal', survey.instagram_personal or ''),
+            'form_instagram_store': form.get('instagram_store', survey.instagram_store or ''),
+            'form_operations_issues': form.get('operations_issues', survey.operations_issues or ''),
+            'error': request.session.pop('error', None),
+            'success': request.session.pop('success', None),
+        })
+        return request.render('keralariders_logistics.portal_my_survey', values)
 
     # -------------------------------------------------------------------------
     # Seller REST API keys and documentation
