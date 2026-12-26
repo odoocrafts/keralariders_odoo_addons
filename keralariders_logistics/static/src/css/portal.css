@@ -96,6 +96,73 @@
     vertical-align: middle;
 }
 
+/* Seller survey poster on /my — tap opens the form, close hides it. */
+.kx-survey-poster {
+    position: relative;
+    max-width: 22rem;
+    margin: 0 0 0.9rem;
+    animation: kx-survey-rise 0.4s ease both;
+}
+
+.kx-survey-poster[hidden] {
+    display: none !important;
+}
+
+.kx-survey-poster-link {
+    display: block;
+    border-radius: 0.9rem;
+    overflow: hidden;
+    box-shadow: 0 10px 24px rgba(15, 23, 42, 0.12);
+    transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.kx-survey-poster-link:hover,
+.kx-survey-poster-link:focus {
+    transform: translateY(-2px);
+    box-shadow: 0 14px 28px rgba(15, 23, 42, 0.16);
+}
+
+.kx-survey-poster img {
+    display: block;
+    width: 100%;
+    height: auto;
+}
+
+.kx-survey-poster-close {
+    position: absolute;
+    top: 0.45rem;
+    right: 0.45rem;
+    z-index: 2;
+    width: 2.1rem;
+    height: 2.1rem;
+    border: 0;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.72);
+    color: #fff;
+    font-size: 1.35rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.kx-survey-poster-close:hover,
+.kx-survey-poster-close:focus {
+    background: rgba(15, 23, 42, 0.9);
+}
+
+@media (max-width: 767.98px) {
+    .kx-survey-poster {
+        max-width: 100%;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .kx-survey-poster,
+    .kx-survey-poster-link {
+        animation: none !important;
+        transition: none !important;
+    }
+}
+
 /* Seller survey — phone-first chips, large taps, light motion. */
 .kx-survey {
     --kx-survey-orange: #ea580c;

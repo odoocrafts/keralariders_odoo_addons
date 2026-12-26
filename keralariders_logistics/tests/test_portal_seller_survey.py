@@ -34,11 +34,15 @@ class TestSellerSurveyVals(TransactionCase):
                 'monthly_order_slab': '51_100',
                 'has_website': 'yes',
                 'website_url': '',
+                'instagram_personal': '@kerala.shop',
+                'instagram_store': '@keralastore',
             })
         vals = Survey.prepare_portal_vals({
             'monthly_order_slab': '51_100',
             'has_website': 'yes',
             'website_url': 'shop.example.com',
+            'instagram_personal': '@kerala.shop',
+            'instagram_store': '@keralastore',
         })
         self.assertEqual(vals['website_url'], 'https://shop.example.com')
 
@@ -53,6 +57,23 @@ class TestSellerSurveyVals(TransactionCase):
         self.assertEqual(vals['instagram_personal'], 'https://instagram.com/kerala.shop')
         self.assertEqual(vals['instagram_store'], 'https://instagram.com/keralastore')
         self.assertFalse(vals['website_url'])
+
+    def test_instagram_handles_are_required(self):
+        Survey = self.env['logistics.seller.survey']
+        with self.assertRaises(UserError):
+            Survey.prepare_portal_vals({
+                'monthly_order_slab': '1_50',
+                'has_website': 'no',
+                'instagram_personal': '',
+                'instagram_store': '@keralastore',
+            })
+        with self.assertRaises(UserError):
+            Survey.prepare_portal_vals({
+                'monthly_order_slab': '1_50',
+                'has_website': 'no',
+                'instagram_personal': '@kerala.shop',
+                'instagram_store': '',
+            })
 
 
 @tagged('post_install', '-at_install')
@@ -128,7 +149,8 @@ class TestPortalSellerSurvey(HttpCase):
         self.assertEqual(home.status_code, 200)
         self.assertIn('/my/survey', home.text)
         self.assertIn('Survey', home.text)
-        self.assertIn('Please take a minute to fill the seller survey.', home.text)
+        self.assertIn('id="kx_survey_poster"', home.text)
+        self.assertIn('/keralariders_logistics/static/src/img/survey_poster.jpg', home.text)
 
         page = self.url_open('/my/survey')
         self.assertEqual(page.status_code, 200)
@@ -154,13 +176,25 @@ class TestPortalSellerSurvey(HttpCase):
     def test_home_reminder_disappears_after_first_submit(self):
         self.authenticate(self.portal_login, self.portal_login)
         home = self.url_open('/my')
-        self.assertIn('Please take a minute to fill the seller survey.', home.text)
+        self.assertIn('id="kx_survey_poster"', home.text)
         self._submit(self.portal_login)
         home = self.url_open('/my')
         self.assertEqual(home.status_code, 200)
-        self.assertNotIn('Please take a minute to fill the seller survey.', home.text)
+        self.assertNotIn('id="kx_survey_poster"', home.text)
         self.assertIn('/my/survey', home.text)
         self.assertIn('Survey', home.text)
+
+    def test_instagram_required_on_portal_submit(self):
+        failed = self._submit(self.portal_login, extra={
+            'instagram_personal': '',
+            'instagram_store': '',
+        })
+        self.assertEqual(failed.status_code, 200)
+        self.assertIn('Personal Instagram is required', failed.text)
+        self.env.invalidate_all()
+        self.assertFalse(self.env['logistics.seller.survey'].search([
+            ('seller_id', '=', self.seller.id),
+        ]))
 
     def test_website_url_required_when_they_say_yes(self):
         failed = self._submit(self.portal_login, extra={
@@ -202,6 +236,8 @@ class TestPortalSellerSurvey(HttpCase):
             'id': str(survey.id),
             'monthly_order_slab': '1_50',
             'has_website': 'no',
+            'instagram_personal': '@otherseller',
+            'instagram_store': '@otherstore',
             'operations_issues': 'Other seller notes',
         })
         self.env.invalidate_all()
@@ -217,7 +253,7 @@ class TestPortalSellerSurvey(HttpCase):
     def test_non_seller_portal_user_cannot_open_survey(self):
         self.authenticate(self.noseller_login, self.noseller_login)
         home = self.url_open('/my')
-        self.assertNotIn('Please take a minute to fill the seller survey.', home.text)
+        self.assertNotIn('id="kx_survey_poster"', home.text)
         self.assertNotIn('Monthly orders, website, store, and operations issues', home.text)
         denied = self.url_open('/my/survey')
         self.assertNotIn('action="/my/survey"', denied.text)

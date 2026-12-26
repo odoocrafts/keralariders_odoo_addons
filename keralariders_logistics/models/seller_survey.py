@@ -91,7 +91,7 @@ class SellerSurvey(models.Model):
     website_url = fields.Char(string='Website URL')
     store_url = fields.Char(string='Store URL')
     instagram_personal = fields.Char(string='Personal Instagram')
-    instagram_store = fields.Char(string='Store Instagram')
+    instagram_store = fields.Char(string='Business Instagram')
     operations_issues = fields.Text(string='Day-to-day operations issues')
     submitted_on = fields.Datetime(string='Submitted on', readonly=True)
 
@@ -108,6 +108,14 @@ class SellerSurvey(models.Model):
         for rec in self:
             if rec.has_website == 'yes' and not (rec.website_url or '').strip():
                 raise ValidationError(_('Website URL is required when you have a website.'))
+
+    @api.constrains('instagram_personal', 'instagram_store')
+    def _check_instagram(self):
+        for rec in self:
+            if not (rec.instagram_personal or '').strip():
+                raise ValidationError(_('Personal Instagram is required.'))
+            if not (rec.instagram_store or '').strip():
+                raise ValidationError(_('Business Instagram is required.'))
 
     @api.model
     def prepare_portal_vals(self, post):
@@ -132,8 +140,12 @@ class SellerSurvey(models.Model):
             post.get('instagram_personal'), _('Personal Instagram')
         )
         instagram_store = _normalize_instagram(
-            post.get('instagram_store'), _('Store Instagram')
+            post.get('instagram_store'), _('Business Instagram')
         )
+        if not instagram_personal:
+            raise UserError(_('Personal Instagram is required.'))
+        if not instagram_store:
+            raise UserError(_('Business Instagram is required.'))
 
         issues = (post.get('operations_issues') or '').strip()
         if len(issues) > _ISSUES_MAX_LEN:

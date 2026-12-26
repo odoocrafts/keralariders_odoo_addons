@@ -34,9 +34,12 @@
             <t t-if="is_seller">
                 <t t-call="keralariders_logistics.portal_indiapost_outage_banner"/>
                 <t t-if="survey_pending">
-                    <div class="alert alert-info" role="alert">
-                        Please take a minute to fill the seller survey. It is optional, and you can keep using orders, shipments, and wallet without it.
-                        <a href="/my/survey" class="alert-link">Open survey</a>
+                    <div class="kx-survey-poster" id="kx_survey_poster">
+                        <button type="button" class="kx-survey-poster-close" id="kx_survey_poster_close" aria-label="Close poster">×</button>
+                        <a href="/my/survey" class="kx-survey-poster-link">
+                            <img src="/keralariders_logistics/static/src/img/survey_poster.jpg"
+                                 alt="Claim your success in 2027 with KeralaXpress. Open the seller survey."/>
+                        </a>
                     </div>
                 </t>
                 <t t-call="keralariders_logistics.logistics_portal_card">
@@ -718,15 +721,15 @@
 
                         <div class="kx-survey-grid">
                             <div class="kx-survey-block">
-                                <label class="kx-survey-label" for="instagram_personal">Personal Instagram <span>optional</span></label>
+                                <label class="kx-survey-label" for="instagram_personal">Personal Instagram</label>
                                 <input type="text" name="instagram_personal" id="instagram_personal" class="form-control kx-survey-input"
-                                       placeholder="@yourname or instagram.com/yourname" autocomplete="off"
+                                       placeholder="@yourname or instagram.com/yourname" autocomplete="off" required="required"
                                        t-att-value="form_instagram_personal or ''"/>
                             </div>
                             <div class="kx-survey-block">
-                                <label class="kx-survey-label" for="instagram_store">Store Instagram <span>optional</span></label>
+                                <label class="kx-survey-label" for="instagram_store">Business Instagram</label>
                                 <input type="text" name="instagram_store" id="instagram_store" class="form-control kx-survey-input"
-                                       placeholder="@yourstore or instagram.com/yourstore" autocomplete="off"
+                                       placeholder="@yourbusiness or instagram.com/yourbusiness" autocomplete="off" required="required"
                                        t-att-value="form_instagram_store or ''"/>
                             </div>
                         </div>

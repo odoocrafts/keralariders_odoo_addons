@@ -11,6 +11,31 @@
     }
 
     ready(function () {
+        var poster = document.getElementById('kx_survey_poster');
+        var closeBtn = document.getElementById('kx_survey_poster_close');
+        var posterKey = 'kx_survey_poster_closed';
+        if (poster) {
+            try {
+                if (window.localStorage.getItem(posterKey) === '1') {
+                    poster.hidden = true;
+                }
+            } catch (err) {
+                // Private mode can block storage; the poster still shows.
+            }
+        }
+        if (poster && closeBtn) {
+            closeBtn.addEventListener('click', function (ev) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                poster.hidden = true;
+                try {
+                    window.localStorage.setItem(posterKey, '1');
+                } catch (err) {
+                    // Closing still hides the poster for this page.
+                }
+            });
+        }
+
         var form = document.getElementById('seller_survey_form');
         if (!form) {
             return;
