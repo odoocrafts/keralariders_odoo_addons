@@ -420,6 +420,8 @@
         <field name="report_name">keralariders_logistics.report_shipment_document_100x150</field>
         <field name="report_file">keralariders_logistics.report_shipment_document_100x150</field>
         <field name="print_report_name">'AWB 100x150 landscape - %s - %s' % (object.name, object.order_payment_type.upper())</field>
+        <field name="binding_model_id" ref="model_logistics_shipment"/>
+        <field name="binding_type">report</field>
         <field name="paperformat_id" ref="paperformat_shipping_label_100x150"/>
     </record>
 
@@ -752,6 +754,8 @@
         <field name="report_name">keralariders_logistics.report_shipment_document_100x150_portrait</field>
         <field name="report_file">keralariders_logistics.report_shipment_document_100x150_portrait</field>
         <field name="print_report_name">'AWB 100x150 portrait - %s - %s' % (object.name, object.order_payment_type.upper())</field>
+        <field name="binding_model_id" ref="model_logistics_shipment"/>
+        <field name="binding_type">report</field>
         <field name="paperformat_id" ref="paperformat_shipping_label_100x150_portrait"/>
     </record>
 
@@ -1065,6 +1069,8 @@
         <field name="report_name">keralariders_logistics.report_shipment_document_100x150_classic</field>
         <field name="report_file">keralariders_logistics.report_shipment_document_100x150_classic</field>
         <field name="print_report_name">'AWB 100x150 classic - %s - %s' % (object.name, object.order_payment_type.upper())</field>
+        <field name="binding_model_id" ref="model_logistics_shipment"/>
+        <field name="binding_type">report</field>
         <field name="paperformat_id" ref="paperformat_shipping_label_100x150_classic"/>
     </record>
 </odoo>

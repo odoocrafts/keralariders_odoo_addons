@@ -137,6 +137,21 @@ class TestAwbPaperSize(IndiapostHermeticMixin, TransactionCase):
             'keralariders_logistics.action_report_shipment_100x150_portrait')
         self.assertEqual(portrait_report.paperformat_id, portrait)
 
+    def test_shipment_print_menu_lists_every_awb_paper_size(self):
+        shipment_model = self.env['ir.model']._get('logistics.shipment')
+        reports = self.env['ir.actions.report'].search([
+            ('binding_model_id', '=', shipment_model.id),
+            ('binding_type', '=', 'report'),
+            ('model', '=', 'logistics.shipment'),
+        ])
+        names = set(reports.mapped('name'))
+        self.assertEqual(names, {
+            'AWB / Shipping Label',
+            'AWB 100×150 mm landscape',
+            'AWB 100×150 mm portrait',
+            'AWB 100×150 mm classic',
+        })
+
     def test_backend_wizard_prints_matching_report(self):
         shipment = self._new_shipment(self.hub_seller)
         action = shipment.action_print_awb_picker()
