@@ -17,9 +17,18 @@
                 <a href="/my/orders/new" class="btn btn-outline-primary">
                     <i class="fa fa-upload me-1"/> Bulk Upload Order
                 </a>
+                <button type="button" id="kx-print-selected"
+                        class="btn btn-outline-primary"
+                        data-kx-print-selected="1"
+                        disabled="disabled">
+                    <i class="fa fa-print me-1"/> Print Selected
+                </button>
             </div>
             <t t-if="error">
                 <div class="alert alert-danger" role="alert"><t t-esc="error"/></div>
+            </t>
+            <t t-if="warning">
+                <div class="alert alert-warning" role="alert"><t t-esc="warning"/></div>
             </t>
             <t t-if="success">
                 <div class="alert alert-success" role="alert"><t t-esc="success"/></div>
@@ -34,6 +43,10 @@
             <t t-if="orders" t-call="portal.portal_table">
                 <thead>
                     <tr class="active">
+                        <th class="kx-order-select-col">
+                            <input type="checkbox" id="kx-order-select-all"
+                                   aria-label="Select all orders on this page"/>
+                        </th>
                         <th>Order No</th>
                         <th>Order Date</th>
                         <th>Pickup Date</th>
@@ -46,6 +59,11 @@
                 <tbody>
                     <t t-foreach="orders" t-as="order">
                         <tr>
+                            <td class="kx-order-select-col">
+                                <input type="checkbox" class="kx-order-select"
+                                       t-att-value="order.id"
+                                       t-att-aria-label="'Select order %s' % order.name"/>
+                            </td>
                             <td><a t-attf-href="/my/orders/#{order.id}"><span t-field="order.name"/></a></td>
                             <td><span t-field="order.order_date"/></td>
                             <td><span t-field="order.pickup_date"/></td>

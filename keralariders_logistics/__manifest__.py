@@ -1,6 +1,6 @@
 {
     'name': 'Kerala Riders Logistics',
-    'version': '1.6.131',
+    'version': '1.6.132',
     'category': 'Operations/Logistics',
     'summary': 'Last-mile delivery management platform for Kerala Riders',
     'description': """
@@ -82,6 +82,7 @@ Features:
             'keralariders_logistics/static/src/css/portal.css',
             'keralariders_logistics/static/src/js/portal_submit_once.js',
             'keralariders_logistics/static/src/js/portal_print_ready.js',
+            'keralariders_logistics/static/src/js/portal_order_print.js',
             'keralariders_logistics/static/src/js/portal_whatsapp_order.js',
             'keralariders_logistics/static/src/js/portal_survey.js',
         ],

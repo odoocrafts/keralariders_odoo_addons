@@ -96,6 +96,25 @@
     vertical-align: middle;
 }
 
+/* Orders list: keep the select column narrow on phones. */
+.o_portal_wrap .o_portal_my_doc_table th.kx-order-select-col,
+.o_portal_wrap .o_portal_my_doc_table td.kx-order-select-col {
+    width: 2.1rem;
+    max-width: 2.1rem;
+    min-width: 2.1rem;
+    padding-left: 0.35rem;
+    padding-right: 0.2rem;
+    text-align: center;
+    white-space: nowrap;
+    overflow: visible;
+    text-overflow: unset;
+}
+
+.o_portal_wrap .o_portal_my_doc_table .kx-order-select-col input {
+    margin: 0;
+    vertical-align: middle;
+}
+
 /* Seller survey poster on /my — tap opens the form, close hides it. */
 .kx-survey-poster {
     position: relative;

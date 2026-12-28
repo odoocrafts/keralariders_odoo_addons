@@ -964,6 +964,7 @@ class LogisticsPortal(CustomerPortal):
             'sortby': sortby,
             'error': request.session.pop('error', None),
             'success': request.session.pop('success', None),
+            'warning': request.session.pop('warning', None),
         }
         return request.render("keralariders_logistics.portal_my_orders", values)
 
@@ -1078,6 +1079,54 @@ class LogisticsPortal(CustomerPortal):
             return request.redirect(f'/my/orders/{order.id}')
             
         return self._portal_awb_pdf_redirect(shipment_ids, kw.get('paper'))
+
+    @http.route(['/my/orders/print'], type='http', auth="user", website=True)
+    def portal_my_orders_print_selected(self, orders=None, paper=None, **kw):
+        """Print AWBs for the seller's ticked orders.
+
+        Orders that are draft, cancelled, or still waiting on an India Post
+        article number are skipped. Other sellers' ids are ignored.
+        """
+        seller = self._portal_seller()
+        if not seller:
+            return request.redirect('/my')
+
+        order_ids = self._portal_print_status_ids(orders)
+        found = request.env['logistics.order'].search([
+            ('id', 'in', order_ids),
+            ('seller_id', '=', seller.id),
+        ])
+        by_id = {order.id: order for order in found}
+        selected = [by_id[order_id] for order_id in order_ids if order_id in by_id]
+        printable = [order for order in selected if order.portal_awb_printable()]
+        skipped = len(selected) - len(printable)
+        shipment_ids = []
+        for order in printable:
+            shipment_ids.extend(order.shipment_ids.ids)
+
+        if not shipment_ids:
+            request.session['error'] = _(
+                'None of the selected orders can be printed. Draft, cancelled, '
+                'and India Post orders still waiting for an article number '
+                'were skipped.'
+            )
+            response = request.redirect('/my/orders')
+            # The PDF tab follows this redirect and consumes the session
+            # error. Keep a short-lived cookie so the Orders tab the seller
+            # printed from can still show the same message after reload.
+            response.set_cookie(
+                'kx_bulk_print_error', '1', max_age=120, path='/my',
+                samesite='Lax',
+            )
+            return response
+
+        if skipped:
+            request.session['warning'] = _(
+                'Printed the orders that are ready. Skipped %(count)s order(s) '
+                'that are draft, cancelled, or still waiting for an India Post '
+                'article number.'
+            ) % {'count': skipped}
+        return self._portal_awb_pdf_redirect(shipment_ids, paper or kw.get('paper'))
 
     @http.route(['/my/orders/new'], type='http', auth="user", website=True)
     def portal_my_orders_new(self, **kw):

@@ -979,12 +979,25 @@
                 }
 
                 document.addEventListener('click', function (ev) {
-                    var trigger = ev.target.closest &amp;&amp; ev.target.closest('.kx-print-awb');
-                    if (!trigger) {
+                    var trigger = ev.target.closest &amp;&amp; ev.target.closest('.kx-print-awb, [data-kx-print-selected]');
+                    if (!trigger || trigger.disabled || trigger.getAttribute('aria-disabled') === 'true') {
                         return;
                     }
                     ev.preventDefault();
-                    printUrl = trigger.getAttribute('href') || '';
+                    if (trigger.getAttribute('data-kx-print-selected') === '1') {
+                        var ids = [];
+                        document.querySelectorAll('.kx-order-select:checked').forEach(function (box) {
+                            if (box.value) {
+                                ids.push(box.value);
+                            }
+                        });
+                        if (!ids.length) {
+                            return;
+                        }
+                        printUrl = '/my/orders/print?orders=' + encodeURIComponent(ids.join(','));
+                    } else {
+                        printUrl = trigger.getAttribute('href') || '';
+                    }
                     if (!printUrl) {
                         return;
                     }
@@ -1017,9 +1030,23 @@
                     var url = printUrl;
                     var joiner = url.indexOf('?') &gt;= 0 ? '&amp;' : '?';
                     url = url + joiner + 'paper=' + encodeURIComponent(paper);
-                    window.open(url, '_blank');
+                    if (printUrl.indexOf('/my/orders/print?') === 0) {
+                        try {
+                            sessionStorage.setItem('kx_bulk_print_pending', '1');
+                        } catch (e) {}
+                    }
+                    var popup = window.open(url, '_blank');
                     hideModal();
                     window.setTimeout(resetConfirm, 400);
+                    if (printUrl.indexOf('/my/orders/print?') === 0) {
+                        if (!popup) {
+                            window.location = url;
+                            return;
+                        }
+                        window.setTimeout(function () {
+                            window.location.reload();
+                        }, 600);
+                    }
                 });
 
                 modalEl.addEventListener('hidden.bs.modal', resetConfirm);

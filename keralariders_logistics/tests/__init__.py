@@ -38,6 +38,7 @@ from . import test_portal_draft_edit_cancel
 from . import test_portal_seller_search
 from . import test_indiapost_unserviceable_pincode
 from . import test_portal_print_ready
+from . import test_portal_order_bulk_print
 from . import test_newest_first_order
 from . import test_kx_poster_tariff
 from . import test_kx_network_ops
