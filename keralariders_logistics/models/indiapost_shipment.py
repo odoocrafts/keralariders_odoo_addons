@@ -1165,6 +1165,84 @@ class Shipment(models.Model):
             return 'error', 'no pickup charge'
         return False, False
 
+    def _ip_scan_revert_snapshot(self):
+        """Scan fields as they were before a portal import posted."""
+        self.ensure_one()
+        return {
+            'prev_scan_captured': True,
+            'prev_scan_weight_g': self.indiapost_scan_weight_g or 0,
+            'prev_scan_length_cm': self.indiapost_scan_length_cm or 0,
+            'prev_scan_breadth_cm': self.indiapost_scan_breadth_cm or 0,
+            'prev_scan_height_cm': self.indiapost_scan_height_cm or 0,
+            'prev_scan_volumetric_g': self.indiapost_scan_volumetric_g or 0,
+            'prev_scan_chargeable_g': self.indiapost_scan_chargeable_g or 0,
+            'prev_scan_seen': bool(self.indiapost_scan_seen),
+            'prev_scan_notified': bool(self.indiapost_scan_notified),
+            'prev_scan_quote': self.indiapost_scan_quote or 0.0,
+            'prev_scan_quote_source': self.indiapost_scan_quote_source or False,
+            'prev_scan_difference': self.indiapost_scan_difference or 0.0,
+            'prev_scan_adjusted': bool(self.indiapost_scan_adjusted),
+            'prev_scan_quote_pending': bool(self.indiapost_scan_quote_pending),
+        }
+
+    def _ip_restore_scan_after_import_revert(self, line):
+        """Clear this import's adjustment so the same file can post again.
+
+        When the import stored the previous scan values, put those back.
+        Older imports have no snapshot: if the current weight is the file
+        weight this import wrote, and tracking stored no raw actuals, clear
+        that weight rather than leaving a scan figure with no adjustment.
+        """
+        self.ensure_one()
+        vals = {
+            'indiapost_scan_adjusted': False,
+            'indiapost_scan_wallet_txn_id': False,
+            'indiapost_scan_quote': 0.0,
+            'indiapost_scan_quote_source': False,
+            'indiapost_scan_difference': 0.0,
+            'indiapost_scan_quote_pending': False,
+        }
+        if line.prev_scan_captured:
+            vals.update({
+                'indiapost_scan_weight_g': line.prev_scan_weight_g or 0,
+                'indiapost_scan_length_cm': line.prev_scan_length_cm or 0,
+                'indiapost_scan_breadth_cm': line.prev_scan_breadth_cm or 0,
+                'indiapost_scan_height_cm': line.prev_scan_height_cm or 0,
+                'indiapost_scan_volumetric_g': line.prev_scan_volumetric_g or 0,
+                'indiapost_scan_chargeable_g': line.prev_scan_chargeable_g or 0,
+                'indiapost_scan_seen': bool(line.prev_scan_seen),
+                'indiapost_scan_notified': bool(line.prev_scan_notified),
+                'indiapost_scan_quote': line.prev_scan_quote or 0.0,
+                'indiapost_scan_quote_source': line.prev_scan_quote_source or False,
+                'indiapost_scan_difference': line.prev_scan_difference or 0.0,
+                'indiapost_scan_adjusted': bool(line.prev_scan_adjusted),
+                'indiapost_scan_quote_pending': bool(line.prev_scan_quote_pending),
+                'indiapost_scan_wallet_txn_id': False,
+            })
+        else:
+            file_weight = int(line.weight_g or 0)
+            wrote_weight = bool(
+                file_weight
+                and (self.indiapost_scan_weight_g or 0) == file_weight
+                and not (self.indiapost_scan_raw or '').strip()
+                and not (
+                    self.indiapost_scan_length_cm
+                    or self.indiapost_scan_breadth_cm
+                    or self.indiapost_scan_height_cm
+                )
+            )
+            if wrote_weight:
+                vals['indiapost_scan_weight_g'] = 0
+                if not (
+                    self.indiapost_scan_tariff_raw
+                    or self.indiapost_scan_volumetric_g
+                    or self.indiapost_scan_chargeable_g
+                ):
+                    vals['indiapost_scan_seen'] = False
+            vals['indiapost_scan_notified'] = False
+        self.with_context(allow_delivery_charge_write=True).write(vals)
+        return True
+
     def _ip_portal_previous_charge(self):
         """Pickup debit the scan adjustment is compared against."""
         self.ensure_one()

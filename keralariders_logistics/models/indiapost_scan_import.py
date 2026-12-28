@@ -28,6 +28,7 @@ import base64
 import io
 import logging
 import os
+from datetime import timedelta
 
 from odoo import api, fields, models, _
 from odoo.exceptions import AccessError, UserError
@@ -136,6 +137,48 @@ class IndiapostScanImport(models.Model):
         'logistics.indiapost.scan.import.line', 'import_id', string='Lines',
         readonly=True,
     )
+    state = fields.Selection(
+        [
+            ('posted', 'Posted'),
+            ('reverted', 'Reverted'),
+        ],
+        string='Status', required=True, readonly=True, default='posted',
+        index=True, copy=False,
+    )
+    reverted_uid = fields.Many2one(
+        'res.users', string='Reverted by', readonly=True, copy=False,
+    )
+    reverted_datetime = fields.Datetime(
+        string='Reverted on', readonly=True, copy=False,
+    )
+    reversed_count = fields.Integer(
+        string='Wallet lines reversed', readonly=True, copy=False,
+    )
+    reversed_debit = fields.Monetary(
+        string='Debit reversed', currency_field='currency_id',
+        readonly=True, copy=False,
+    )
+    reversed_credit = fields.Monetary(
+        string='Credit reversed', currency_field='currency_id',
+        readonly=True, copy=False,
+    )
+    can_revert = fields.Boolean(compute='_compute_can_revert')
+
+    @api.depends('state', 'import_datetime')
+    def _compute_can_revert(self):
+        latest = self._ip_latest_revertible_import()
+        for record in self:
+            record.can_revert = bool(
+                record.state != 'reverted' and latest and record.id == latest.id
+            )
+
+    @api.model
+    def _ip_latest_revertible_import(self):
+        return self.search(
+            [('state', '!=', 'reverted')],
+            order='import_datetime desc, id desc',
+            limit=1,
+        )
 
     def action_open_scan_import_wizard(self):
         """List-header button. Works with no import selected."""
@@ -147,6 +190,122 @@ class IndiapostScanImport(models.Model):
             'view_mode': 'form',
             'target': 'new',
         }
+
+    def action_open_revert_wizard(self):
+        """Open the confirmation dialog for this import, or the latest one."""
+        _check_scan_import_user(self.env)
+        scan_import = self[:1] or self._ip_latest_revertible_import()
+        if not scan_import:
+            raise UserError(_('There is no scan import to revert.'))
+        scan_import._ip_check_revert_allowed()
+        return {
+            'type': 'ir.actions.act_window',
+            'name': _('Revert scan import'),
+            'res_model': 'logistics.indiapost.scan.import.revert.wizard',
+            'view_mode': 'form',
+            'target': 'new',
+            'context': {'default_import_id': scan_import.id},
+        }
+
+    def _ip_check_revert_allowed(self):
+        self.ensure_one()
+        if self.state == 'reverted':
+            raise UserError(_(
+                'This scan import was already reverted. A second revert is '
+                'not allowed.'
+            ))
+        latest = self._ip_latest_revertible_import()
+        if not latest or latest.id != self.id:
+            raise UserError(_(
+                'Only the most recent scan import can be reverted. Revert '
+                'that later import first.'
+            ))
+
+    def action_revert_import(self):
+        """Undo this import's posted wallet lines and scan adjustments."""
+        _check_scan_import_user(self.env)
+        self.ensure_one()
+        self._ip_check_revert_allowed()
+        self._ip_revert_posted_adjustments()
+        return True
+
+    def _ip_revert_posted_adjustments(self):
+        """Reverse only the wallet lines this import posted.
+
+        Skipped rows keep any earlier adjustment. The import and its lines
+        stay for audit, marked reverted.
+        """
+        self.ensure_one()
+        posted = self.line_ids.filtered(lambda line: line.state == 'posted')
+        wallet_lines = self.env['logistics.wallet.transaction']
+        for line in posted:
+            shipment = line.shipment_id
+            txn = line.wallet_txn_id
+            if not shipment or not txn:
+                raise UserError(_(
+                    'Posted row %s no longer has its shipment or wallet line, '
+                    'so this import cannot be reverted cleanly.'
+                ) % (line.excel_row or line.sequence))
+            expected_ref = shipment._ip_scan_adj_reference()
+            if (
+                txn.shipment_id != shipment
+                or (txn.reference or '') != expected_ref
+                or shipment.indiapost_scan_wallet_txn_id != txn
+            ):
+                raise UserError(_(
+                    'Shipment %s changed after this import, so the revert '
+                    'stopped without undoing any row.'
+                ) % (shipment.name or shipment.id))
+            wallet_lines |= txn
+
+        self._ip_cancel_unsent_scan_mails(posted.mapped('shipment_id'))
+
+        debit = 0.0
+        credit = 0.0
+        for line in posted:
+            amount = line.wallet_txn_id.amount or 0.0
+            if float_compare(amount, 0.0, precision_digits=2) < 0:
+                debit = round(debit + abs(amount), 2)
+            elif float_compare(amount, 0.0, precision_digits=2) > 0:
+                credit = round(credit + amount, 2)
+            line.shipment_id._ip_restore_scan_after_import_revert(line)
+
+        if wallet_lines:
+            wallet_lines.sudo().unlink()
+
+        currency = self.currency_id or self.env.company.currency_id
+        if currency:
+            debit = currency.round(debit)
+            credit = currency.round(credit)
+        self.write({
+            'state': 'reverted',
+            'reverted_uid': self.env.user.id,
+            'reverted_datetime': fields.Datetime.now(),
+            'reversed_count': len(posted),
+            'reversed_debit': debit,
+            'reversed_credit': credit,
+        })
+        return True
+
+    def _ip_cancel_unsent_scan_mails(self, shipments):
+        """Cancel still-unsent scan adjustment mails for these shipments."""
+        if not shipments or not self.import_datetime:
+            return self.env['mail.mail']
+        window_start = self.import_datetime - timedelta(hours=2)
+        window_end = self.import_datetime + timedelta(minutes=10)
+        mails = self.env['mail.mail'].sudo().search([
+            ('model', '=', 'logistics.shipment'),
+            ('res_id', 'in', shipments.ids),
+            ('state', 'in', ('outgoing', 'exception')),
+            ('create_date', '>=', window_start),
+            ('create_date', '<=', window_end),
+        ])
+        mails = mails.filtered(
+            lambda mail: 'India Post updated' in (mail.subject or '')
+        )
+        if mails:
+            mails.write({'state': 'cancel'})
+        return mails
 
     @api.model
     def create_from_xlsx(self, data, filename):
@@ -472,6 +631,7 @@ class IndiapostScanImport(models.Model):
             })
             return base
 
+        previous_scan = shipment._ip_scan_revert_snapshot()
         try:
             with self.env.cr.savepoint():
                 outcome = shipment._ip_apply_portal_bill_adjustment(
@@ -511,6 +671,8 @@ class IndiapostScanImport(models.Model):
             'wallet_txn_id': wallet.id if wallet else False,
             'wallet_amount': wallet_amount if outcome.get('state') == 'posted' else 0.0,
         })
+        if outcome.get('state') == 'posted':
+            base.update(previous_scan)
         return base
 
 
@@ -585,3 +747,21 @@ class IndiapostScanImportLine(models.Model):
     currency_id = fields.Many2one(
         related='import_id.currency_id', store=True, readonly=True,
     )
+    prev_scan_captured = fields.Boolean(readonly=True, copy=False)
+    prev_scan_weight_g = fields.Integer(readonly=True, copy=False)
+    prev_scan_length_cm = fields.Integer(readonly=True, copy=False)
+    prev_scan_breadth_cm = fields.Integer(readonly=True, copy=False)
+    prev_scan_height_cm = fields.Integer(readonly=True, copy=False)
+    prev_scan_volumetric_g = fields.Integer(readonly=True, copy=False)
+    prev_scan_chargeable_g = fields.Integer(readonly=True, copy=False)
+    prev_scan_seen = fields.Boolean(readonly=True, copy=False)
+    prev_scan_notified = fields.Boolean(readonly=True, copy=False)
+    prev_scan_quote = fields.Monetary(
+        currency_field='currency_id', readonly=True, copy=False,
+    )
+    prev_scan_quote_source = fields.Char(readonly=True, copy=False)
+    prev_scan_difference = fields.Monetary(
+        currency_field='currency_id', readonly=True, copy=False,
+    )
+    prev_scan_adjusted = fields.Boolean(readonly=True, copy=False)
+    prev_scan_quote_pending = fields.Boolean(readonly=True, copy=False)

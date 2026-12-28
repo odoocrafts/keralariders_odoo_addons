@@ -8,6 +8,7 @@ import io
 import os
 from unittest.mock import patch
 
+from odoo.exceptions import UserError
 from odoo.tests import TransactionCase, tagged
 
 from odoo.addons.keralariders_logistics.tests.test_indiapost_scan_adjustment import (
@@ -346,6 +347,136 @@ class TestIndiapostScanImport(ScanAdjustmentMixin, TransactionCase):
         self.assertEqual(captured.get('length_cm'), 40)
         self.assertEqual(
             self.debit_shipment.indiapost_scan_quote_source, 'tariff')
+
+    def test_revert_reverses_debit_credit_and_scan_fields(self):
+        credit_article = 'ZZ900000004IN'
+        credit_shipment = self._new_shipment(credit_article)
+        self._debit_pickup(self.debit_shipment, total=118.0)
+        self._debit_pickup(credit_shipment, total=118.0)
+        self.wallet.invalidate_recordset(['balance'])
+        opening = self.wallet.balance
+
+        raw = self._xlsx_rows([
+            {
+                'article-number': ARTICLE_DEBIT,
+                'tarrif': '150',
+                'weight': '800',
+                'customer-bulk-reference': '26090001',
+            },
+            {
+                'article-number': credit_article,
+                'tarrif': '100',
+                'weight': '700',
+                'customer-bulk-reference': '26090004',
+            },
+        ])
+        scan_import = self._import(raw, filename='revert-debit-credit.xlsx')
+        self.assertEqual(scan_import.posted_count, 2)
+        self.assertAlmostEqual(scan_import.total_debit, 32.0)
+        self.assertAlmostEqual(scan_import.total_credit, 18.0)
+        self.assertTrue(self.debit_shipment.indiapost_scan_adjusted)
+        self.assertTrue(credit_shipment.indiapost_scan_adjusted)
+        self.wallet.invalidate_recordset(['balance'])
+        self.assertAlmostEqual(self.wallet.balance, opening - 32.0 + 18.0)
+
+        scan_import.action_revert_import()
+
+        self.assertEqual(scan_import.state, 'reverted')
+        self.assertEqual(scan_import.reverted_uid, self.env.user)
+        self.assertTrue(scan_import.reverted_datetime)
+        self.assertEqual(scan_import.reversed_count, 2)
+        self.assertAlmostEqual(scan_import.reversed_debit, 32.0)
+        self.assertAlmostEqual(scan_import.reversed_credit, 18.0)
+        self.assertFalse(self._adj_lines(self.debit_shipment))
+        self.assertFalse(self._adj_lines(credit_shipment))
+        self.assertFalse(self.debit_shipment.indiapost_scan_adjusted)
+        self.assertFalse(credit_shipment.indiapost_scan_adjusted)
+        self.assertFalse(self.debit_shipment.indiapost_scan_wallet_txn_id)
+        self.assertFalse(credit_shipment.indiapost_scan_wallet_txn_id)
+        self.assertAlmostEqual(self.debit_shipment.indiapost_scan_quote, 0.0)
+        self.assertFalse(self.debit_shipment.indiapost_scan_quote_source)
+        self.assertEqual(self.debit_shipment.indiapost_scan_weight_g, 0)
+        self.wallet.invalidate_recordset(['balance'])
+        self.assertAlmostEqual(self.wallet.balance, opening)
+        self.assertEqual(scan_import.line_ids.filtered(
+            lambda line: line.state == 'posted'), scan_import.line_ids.filtered(
+                lambda line: line.article_number in (ARTICLE_DEBIT, credit_article)))
+        cancelled = self.env['mail.mail'].search([
+            ('res_id', 'in', [self.debit_shipment.id, credit_shipment.id]),
+            ('model', '=', 'logistics.shipment'),
+            ('subject', 'ilike', 'India Post updated'),
+        ])
+        self.assertTrue(cancelled)
+        self.assertEqual(set(cancelled.mapped('state')), {'cancel'})
+
+    def test_revert_leaves_an_earlier_adjustment_untouched(self):
+        self._debit_pickup(self.debit_shipment, total=118.0)
+        first = self._import(self.fixture)
+        first_txn = self._adj_lines(self.debit_shipment)
+        self.assertEqual(len(first_txn), 1)
+
+        second = self._import(self.fixture)
+        skipped = self._line(second, ARTICLE_DEBIT)
+        self.assertEqual(skipped.state, 'skipped')
+        self.assertEqual(skipped.reason, 'already adjusted')
+        self.assertEqual(skipped.wallet_txn_id, first_txn)
+        self.assertEqual(second.posted_count, 0)
+
+        second.action_revert_import()
+
+        self.assertEqual(second.state, 'reverted')
+        self.assertEqual(second.reversed_count, 0)
+        self.assertEqual(self._adj_lines(self.debit_shipment), first_txn)
+        self.assertTrue(self.debit_shipment.indiapost_scan_adjusted)
+        self.assertEqual(self.debit_shipment.indiapost_scan_wallet_txn_id, first_txn)
+        self.assertAlmostEqual(first_txn.amount, -32.0)
+        self.assertEqual(first.state, 'posted')
+
+    def test_revert_blocks_an_older_import_and_a_second_revert(self):
+        self._debit_pickup(self.debit_shipment, total=118.0)
+        self._debit_pickup(self.zero_shipment, total=80.0)
+        first = self._import(self.fixture, filename='first.xlsx')
+        second = self._import(self._xlsx_rows([{
+            'article-number': ARTICLE_ZERO,
+            'tarrif': '95',
+            'weight': '450',
+            'customer-bulk-reference': '26090002',
+        }]), filename='second.xlsx')
+        self.assertEqual(second.posted_count, 1)
+
+        with self.assertRaises(UserError) as older:
+            first.action_revert_import()
+        self.assertIn('most recent', str(older.exception))
+        self.assertEqual(first.state, 'posted')
+        self.assertTrue(self.debit_shipment.indiapost_scan_adjusted)
+
+        second.action_revert_import()
+        self.assertEqual(second.state, 'reverted')
+        with self.assertRaises(UserError) as again:
+            second.action_revert_import()
+        self.assertIn('already reverted', str(again.exception))
+
+        first.action_revert_import()
+        self.assertEqual(first.state, 'reverted')
+        self.assertFalse(self.debit_shipment.indiapost_scan_adjusted)
+
+    def test_same_file_posts_again_after_a_revert(self):
+        self._debit_pickup(self.debit_shipment, total=118.0)
+        self._debit_pickup(self.zero_shipment, total=80.0)
+        first = self._import(self.fixture)
+        first.action_revert_import()
+        self.assertFalse(self._adj_lines(self.debit_shipment))
+
+        again = self._import(self.fixture)
+        self.assertEqual(again.state, 'posted')
+        self.assertEqual(again.posted_count, 1)
+        self.assertEqual(len(self._adj_lines(self.debit_shipment)), 1)
+        self.assertAlmostEqual(self._adj_lines(self.debit_shipment).amount, -32.0)
+        self.assertTrue(self.debit_shipment.indiapost_scan_adjusted)
+        self.assertEqual(self.debit_shipment.indiapost_scan_weight_g, 800)
+        posted = self._line(again, ARTICLE_DEBIT)
+        self.assertEqual(posted.state, 'posted')
+        self.assertTrue(posted.prev_scan_captured)
 
     def _unused_awb(self):
         Shipment = self.env['logistics.shipment']

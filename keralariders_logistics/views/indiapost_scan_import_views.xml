@@ -5,10 +5,14 @@
         <field name="name">logistics.indiapost.scan.import.list</field>
         <field name="model">logistics.indiapost.scan.import</field>
         <field name="arch" type="xml">
-            <list string="Scan imports" create="0" delete="0">
+            <list string="Scan imports" create="0" delete="0"
+                  decoration-muted="state == 'reverted'">
                 <header>
                     <button name="action_open_scan_import_wizard" type="object"
                             string="Upload spreadsheet" class="btn-primary"
+                            display="always"/>
+                    <button name="action_open_revert_wizard" type="object"
+                            string="Revert import" class="btn-secondary"
                             display="always"/>
                 </header>
                 <field name="import_datetime"/>
@@ -20,7 +24,16 @@
                 <field name="error_count"/>
                 <field name="total_debit" sum="Debit"/>
                 <field name="total_credit" sum="Credit"/>
+                <field name="state" widget="badge"
+                       decoration-success="state == 'posted'"
+                       decoration-muted="state == 'reverted'"/>
+                <field name="reverted_uid" optional="hide"/>
+                <field name="reverted_datetime" optional="hide"/>
+                <field name="reversed_count" optional="hide"/>
+                <field name="reversed_debit" optional="hide"/>
+                <field name="reversed_credit" optional="hide"/>
                 <field name="currency_id" column_invisible="1"/>
+                <field name="can_revert" column_invisible="1"/>
             </list>
         </field>
     </record>
@@ -30,6 +43,13 @@
         <field name="model">logistics.indiapost.scan.import</field>
         <field name="arch" type="xml">
             <form string="Scan import" create="0" edit="0" delete="0">
+                <header>
+                    <button name="action_open_revert_wizard" type="object"
+                            string="Revert import" class="btn-secondary"
+                            invisible="not can_revert"/>
+                    <field name="state" widget="statusbar"
+                           statusbar_visible="posted,reverted"/>
+                </header>
                 <sheet>
                     <div class="oe_title">
                         <h1><field name="file_name"/></h1>
@@ -47,7 +67,13 @@
                             <field name="total_debit"/>
                             <field name="total_credit"/>
                             <field name="currency_id" invisible="1"/>
+                            <field name="can_revert" invisible="1"/>
                             <field name="file_data" filename="file_name"/>
+                            <field name="reverted_uid" invisible="state != 'reverted'"/>
+                            <field name="reverted_datetime" invisible="state != 'reverted'"/>
+                            <field name="reversed_count" invisible="state != 'reverted'"/>
+                            <field name="reversed_debit" invisible="state != 'reverted'"/>
+                            <field name="reversed_credit" invisible="state != 'reverted'"/>
                         </group>
                     </group>
                     <notebook>
@@ -92,9 +118,14 @@
             <search string="Scan imports">
                 <field name="file_name"/>
                 <field name="user_id"/>
+                <field name="state"/>
+                <filter name="posted" string="Posted" domain="[('state', '=', 'posted')]"/>
+                <filter name="reverted" string="Reverted" domain="[('state', '=', 'reverted')]"/>
                 <group>
                     <filter name="group_user" string="Uploaded by"
                             context="{'group_by': 'user_id'}"/>
+                    <filter name="group_state" string="Status"
+                            context="{'group_by': 'state'}"/>
                 </group>
             </search>
         </field>
@@ -140,6 +171,35 @@
                     <button name="action_import" type="object"
                             string="Import and post adjustments" class="btn-primary"
                             data-hotkey="q"/>
+                    <button string="Cancel" special="cancel" class="btn-secondary"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_indiapost_scan_import_revert_wizard_form" model="ir.ui.view">
+        <field name="name">logistics.indiapost.scan.import.revert.wizard.form</field>
+        <field name="model">logistics.indiapost.scan.import.revert.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Revert scan import">
+                <p>
+                    Revert this scan import? This undoes only the wallet lines
+                    it posted, restores those shipments so the same file can
+                    be imported again, and cancels any adjustment emails that
+                    have not been sent.
+                </p>
+                <group>
+                    <field name="import_id" invisible="1"/>
+                    <field name="file_name"/>
+                    <field name="import_datetime"/>
+                    <field name="posted_count"/>
+                    <field name="total_debit"/>
+                    <field name="total_credit"/>
+                    <field name="currency_id" invisible="1"/>
+                </group>
+                <footer>
+                    <button name="action_confirm_revert" type="object"
+                            string="Revert import" class="btn-primary"/>
                     <button string="Cancel" special="cancel" class="btn-secondary"/>
                 </footer>
             </form>

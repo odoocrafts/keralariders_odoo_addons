@@ -152,6 +152,7 @@ class TestIndiapostScanAdjustment(ScanAdjustmentMixin, TransactionCase):
 
     def test_mismatch_debits_the_difference(self):
         self._debit_pickup(self.shipment, total=118.0)
+        self.wallet.invalidate_recordset(['balance'])
         opening = self.wallet.balance
         self._apply_poll(self.shipment, tariff=150.0)
 
