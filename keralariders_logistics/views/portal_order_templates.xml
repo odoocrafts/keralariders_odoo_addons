@@ -454,15 +454,34 @@
                         <div id="kx_wa_single">
                             <label class="form-label fw-bold" for="kx_wa_paste">Paste a filled WhatsApp message</label>
                             <p class="text-muted small">
-                                This fills the form so you can correct it. The order
-                                is created only when you click Create Order.
+                                One message fills the form so you can correct it.
+                                Several messages, separated by a blank line or a
+                                line that is only <code>---</code>, can become
+                                shipments in this one order.
                             </p>
                             <textarea id="kx_wa_paste" class="form-control font-monospace" rows="8"
-                                      placeholder="Paste one filled message here"/>
+                                      placeholder="Paste one filled message, or several"/>
                             <button type="button" class="btn btn-outline-primary btn-sm mt-2" id="kx_wa_fill">
                                 Fill form from message
                             </button>
                             <div id="kx_wa_fill_status" class="small mt-2" role="status"/>
+                            <form action="/my/orders/whatsapp_create_one" method="post"
+                                  id="kx_wa_one_order_form" class="d-none mt-2">
+                                <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
+                                <input type="hidden" name="whatsapp_one_order_token"
+                                       t-att-value="whatsapp_one_order_token"/>
+                                <input type="hidden" name="pickup_date" id="kx_wa_one_pickup_date"/>
+                                <input type="hidden" name="message" id="kx_wa_one_message"/>
+                                <input type="hidden" name="sale_point" id="kx_wa_one_sale_point"/>
+                                <input type="hidden" name="indiapost_article_type" id="kx_wa_one_article_type"/>
+                                <button type="submit" class="btn btn-primary btn-sm" id="kx_wa_one_order_btn">
+                                    Create one order with all shipments
+                                </button>
+                                <p class="text-muted small mb-0 mt-2">
+                                    Saves a draft only. Pickup is not requested and
+                                    your wallet is not charged.
+                                </p>
+                            </form>
                         </div>
                     </t>
                     <form action="/my/orders/create" method="post" class="kx-portal-shipment-form">
@@ -502,6 +521,39 @@
                         This shipment will be added to order <strong><t t-esc="order.name"/></strong>
                         (pickup <span t-field="order.pickup_date"/>).
                     </p>
+                    <t t-call="keralariders_logistics.portal_whatsapp_template_box">
+                        <div id="kx_wa_single">
+                            <label class="form-label fw-bold" for="kx_wa_paste">Paste a filled WhatsApp message</label>
+                            <p class="text-muted small">
+                                One message fills the form so you can correct it.
+                                Several messages, separated by a blank line or a
+                                line that is only <code>---</code>, can be added
+                                as shipments on this draft order.
+                            </p>
+                            <textarea id="kx_wa_paste" class="form-control font-monospace" rows="8"
+                                      placeholder="Paste one filled message, or several"/>
+                            <button type="button" class="btn btn-outline-primary btn-sm mt-2" id="kx_wa_fill">
+                                Fill form from message
+                            </button>
+                            <div id="kx_wa_fill_status" class="small mt-2" role="status"/>
+                            <form t-attf-action="/my/orders/#{order.id}/shipments/whatsapp" method="post"
+                                  id="kx_wa_add_shipments_form" class="d-none mt-2">
+                                <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
+                                <input type="hidden" name="whatsapp_add_shipments_token"
+                                       t-att-value="whatsapp_add_shipments_token"/>
+                                <input type="hidden" name="message" id="kx_wa_add_message"/>
+                                <input type="hidden" name="sale_point" id="kx_wa_add_sale_point"/>
+                                <input type="hidden" name="indiapost_article_type" id="kx_wa_add_article_type"/>
+                                <button type="submit" class="btn btn-primary btn-sm" id="kx_wa_add_shipments_btn">
+                                    Add all shipments to this order
+                                </button>
+                                <p class="text-muted small mb-0 mt-2">
+                                    Saves drafts only. Pickup is not requested and
+                                    your wallet is not charged.
+                                </p>
+                            </form>
+                        </div>
+                    </t>
                     <form t-attf-action="/my/orders/#{order.id}/shipments/create" method="post" class="kx-portal-shipment-form">
                         <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
                         <t t-call="keralariders_logistics.portal_shipment_form_fields"/>

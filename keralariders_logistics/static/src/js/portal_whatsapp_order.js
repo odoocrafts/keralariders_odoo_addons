@@ -1,6 +1,7 @@
 /**
- * Seller portal: copy the WhatsApp order template, fill Add Order from one
- * pasted message, and preview a bulk paste before create.
+ * Seller portal: copy the WhatsApp order template, fill Add Order or Add
+ * Shipment from one pasted message, create one order from several messages,
+ * and preview a bulk paste before create.
  *
  * Keep the aliases, separators, line order, and gram-to-kilogram conversion
  * in step with models/whatsapp_order_paste.py. The copy button reads
@@ -561,9 +562,15 @@
             cod.classList.add('is-invalid');
         }
 
+        var addingToOrder = !!document.getElementById('kx_wa_add_shipments_form');
+        var submitLabel = addingToOrder ? 'Add Shipment' : 'Create Order';
         var messages = [];
         if (parsedBlocks.length > 1) {
-            messages.push('Only the first order was filled in. Use Bulk Upload Order for several messages.');
+            messages.push(addingToOrder
+                ? 'The first message filled the form. Use the button below to add every pasted message to this order.'
+                : 'The first message filled the form. Use the button below to put every pasted message in this one order.');
+        } else if (addingToOrder && block.ok) {
+            messages.push('You can also add this message as a shipment with the button below.');
         }
         if (!block.ok) {
             messages.push(block.reason);
@@ -576,11 +583,11 @@
             return;
         }
         if (form.querySelector('.is-invalid')) {
-            messages.push('Some required fields are still empty. Fill the highlighted ones, then click Create Order.');
+            messages.push('Some required fields are still empty. Fill the highlighted ones, then click ' + submitLabel + '.');
             status(note, messages.join(' '), false);
             return;
         }
-        messages.push('Form filled from the WhatsApp message. Check it, then click Create Order.');
+        messages.push('Form filled from the WhatsApp message. Check it, then click ' + submitLabel + '.');
         status(note, messages.join(' '), true);
     }
 
@@ -592,6 +599,78 @@
         });
     }
 
+    function shipmentFormValue(name) {
+        var form = document.querySelector('form.kx-portal-shipment-form');
+        if (!form) {
+            return '';
+        }
+        if (name === 'indiapost_article_type') {
+            var checked = form.querySelector('input[name="indiapost_article_type"]:checked');
+            return checked ? checked.value : '';
+        }
+        var el = form.querySelector('[name="' + name + '"]');
+        return el ? el.value : '';
+    }
+
+    function syncMultiForm(form, paste, messageField) {
+        if (!form || !paste) {
+            return [];
+        }
+        var blocks = parseWhatsappOrders(paste.value);
+        var okCount = blocks.filter(function (block) { return block.ok; }).length;
+        if (messageField) {
+            messageField.value = paste.value;
+        }
+        var pickup = document.getElementById('pickup_date');
+        var pickupField = form.querySelector('[name="pickup_date"]');
+        if (pickup && pickupField) {
+            pickupField.value = pickup.value;
+        }
+        var saleField = form.querySelector('[name="sale_point"]');
+        if (saleField) {
+            saleField.value = shipmentFormValue('sale_point');
+        }
+        var articleField = form.querySelector('[name="indiapost_article_type"]');
+        if (articleField) {
+            articleField.value = shipmentFormValue('indiapost_article_type');
+        }
+        var show = form.id === 'kx_wa_add_shipments_form'
+            ? okCount > 0
+            : (blocks.length > 1 && okCount > 0);
+        form.classList.toggle('d-none', !show);
+        var button = form.querySelector('button[type="submit"]');
+        if (button && form.id === 'kx_wa_one_order_form') {
+            button.textContent = okCount === 1
+                ? 'Create one order with 1 shipment'
+                : 'Create one order with all ' + okCount + ' shipments';
+        }
+        if (button && form.id === 'kx_wa_add_shipments_form') {
+            button.textContent = okCount === 1
+                ? 'Add 1 shipment to this order'
+                : 'Add all ' + okCount + ' shipments to this order';
+        }
+        return blocks;
+    }
+
+    function bindMultiForm(formId, paste, messageFieldId) {
+        var form = document.getElementById(formId);
+        if (!form || !paste) {
+            return;
+        }
+        var messageField = document.getElementById(messageFieldId);
+        paste.addEventListener('input', function () {
+            syncMultiForm(form, paste, messageField);
+        });
+        form.addEventListener('submit', function () {
+            syncMultiForm(form, paste, messageField);
+            var button = form.querySelector('button[type="submit"]');
+            if (button) {
+                button.disabled = true;
+            }
+        });
+        syncMultiForm(form, paste, messageField);
+    }
+
     function bindSingleFill() {
         var button = document.getElementById('kx_wa_fill');
         var paste = document.getElementById('kx_wa_paste');
@@ -601,7 +680,19 @@
         }
         button.addEventListener('click', function () {
             applySingle(form, parseWhatsappOrders(paste.value));
+            syncMultiForm(
+                document.getElementById('kx_wa_one_order_form'),
+                paste,
+                document.getElementById('kx_wa_one_message')
+            );
+            syncMultiForm(
+                document.getElementById('kx_wa_add_shipments_form'),
+                paste,
+                document.getElementById('kx_wa_add_message')
+            );
         });
+        bindMultiForm('kx_wa_one_order_form', paste, 'kx_wa_one_message');
+        bindMultiForm('kx_wa_add_shipments_form', paste, 'kx_wa_add_message');
     }
 
     function pluralOrders(count) {

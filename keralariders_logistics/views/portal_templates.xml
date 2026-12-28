@@ -939,25 +939,53 @@
                 form.dataset.kxBound = '1';
                 var printUrl = '';
 
+                function getBsModal() {
+                    if (window.bootstrap &amp;&amp; window.bootstrap.Modal) {
+                        return window.bootstrap.Modal;
+                    }
+                    if (window.Modal &amp;&amp; typeof window.Modal.getOrCreateInstance === 'function') {
+                        return window.Modal;
+                    }
+                    return null;
+                }
+
                 function showModal() {
-                    if (window.bootstrap &amp;&amp; bootstrap.Modal) {
-                        bootstrap.Modal.getOrCreateInstance(modalEl).show();
+                    var BsModal = getBsModal();
+                    if (BsModal) {
+                        BsModal.getOrCreateInstance(modalEl).show();
                         return;
                     }
                     modalEl.classList.add('show');
                     modalEl.style.display = 'block';
+                    modalEl.removeAttribute('aria-hidden');
+                    modalEl.setAttribute('aria-modal', 'true');
+                    document.body.classList.add('modal-open');
+                    if (!document.querySelector('.kx-print-modal-backdrop')) {
+                        var bd = document.createElement('div');
+                        bd.className = 'modal-backdrop fade show kx-print-modal-backdrop';
+                        document.body.appendChild(bd);
+                    }
                 }
 
                 function hideModal() {
-                    if (window.bootstrap &amp;&amp; bootstrap.Modal) {
-                        var instance = bootstrap.Modal.getInstance(modalEl);
+                    var BsModal = getBsModal();
+                    if (BsModal) {
+                        var instance = BsModal.getInstance(modalEl) || BsModal.getOrCreateInstance(modalEl);
                         if (instance) {
                             instance.hide();
                         }
-                        return;
                     }
                     modalEl.classList.remove('show');
                     modalEl.style.display = 'none';
+                    modalEl.setAttribute('aria-hidden', 'true');
+                    modalEl.removeAttribute('aria-modal');
+                    document.body.classList.remove('modal-open');
+                    document.body.style.removeProperty('overflow');
+                    document.body.style.removeProperty('padding-right');
+                    document.querySelectorAll('.kx-print-modal-backdrop, .modal-backdrop').forEach(function (bd) {
+                        bd.remove();
+                    });
+                    resetConfirm();
                 }
 
                 function resetConfirm() {
@@ -1046,6 +1074,25 @@
                         window.setTimeout(function () {
                             window.location.reload();
                         }, 600);
+                    }
+                });
+
+                modalEl.querySelectorAll('[data-bs-dismiss="modal"]').forEach(function (btn) {
+                    btn.addEventListener('click', function (ev) {
+                        ev.preventDefault();
+                        hideModal();
+                    });
+                });
+
+                modalEl.addEventListener('click', function (ev) {
+                    if (ev.target === modalEl) {
+                        hideModal();
+                    }
+                });
+
+                document.addEventListener('keydown', function (ev) {
+                    if (ev.key === 'Escape' &amp;&amp; modalEl.classList.contains('show')) {
+                        hideModal();
                     }
                 });
 

@@ -324,6 +324,9 @@ class TestPortalWhatsappOrders(IndiapostHermeticMixin, HttpCase):
         self.assertIn('id="kx_wa_bulk_form"', bulk.text)
         self.assertIn('name="whatsapp_create_token"', bulk.text)
         self.assertIn('---', bulk.text)
+        self.assertIn('id="kx_wa_one_order_form"', manual.text)
+        self.assertIn('name="whatsapp_one_order_token"', manual.text)
+        self.assertIn('Create one order with all shipments', manual.text)
 
     def test_two_messages_create_two_drafts_and_skip_the_bad_block(self):
         self.authenticate(self.portal_login, self.portal_login)
@@ -412,3 +415,211 @@ class TestPortalWhatsappOrders(IndiapostHermeticMixin, HttpCase):
             ('wallet_id', '=', self.wallet.id),
             ('shipment_id', 'in', shipments.ids),
         ]))
+
+    def _two_good_and_one_bad_message(self):
+        return "\n".join([
+            "First Customer",
+            "9876543210",
+            "12 Test Road",
+            "695001",
+            "Prepaid",
+            "0",
+            "Clothes",
+            "500",
+            "20x15x10",
+            "",
+            "Second Customer",
+            "9876543211",
+            "13 Test Road",
+            "695014",
+            "COD",
+            "250",
+            "Books",
+            "1500",
+            "20x15x10",
+            "",
+            "Broken Customer",
+            "-",
+            "14 Test Road",
+            "695001",
+            "Prepaid",
+            "0",
+            "Hat",
+            "500",
+            "10x10x10",
+        ])
+
+    def _assert_draft_uncharged(self, order, opening, expected_names):
+        self.assertEqual(order.state, 'draft')
+        shipments = order.shipment_ids
+        self.assertEqual(len(shipments), len(expected_names))
+        self.assertEqual(set(shipments.mapped('state')), {'order_added'})
+        self.assertEqual(set(shipments.mapped('shipping_to_name')), set(expected_names))
+        self.assertFalse(shipments.filtered('pickup_requested_on'))
+        self.wallet.invalidate_recordset(['balance'])
+        self.assertAlmostEqual(self.wallet.balance, opening, places=2)
+        self.assertFalse(self.env['logistics.wallet.transaction'].search([
+            ('wallet_id', '=', self.wallet.id),
+            ('shipment_id', 'in', shipments.ids),
+        ]))
+
+    def test_several_messages_create_one_draft_order_with_those_shipments(self):
+        self.authenticate(self.portal_login, self.portal_login)
+        opening = self.wallet.balance
+        form = self.url_open('/my/orders/manual')
+        created = self.url_open('/my/orders/whatsapp_create_one', data={
+            'csrf_token': self._csrf(form.text),
+            'whatsapp_one_order_token': self._hidden_value(
+                form.text, 'whatsapp_one_order_token'),
+            'pickup_date': fields.Date.context_today(self.env.user).isoformat(),
+            'message': self._two_good_and_one_bad_message(),
+        })
+        self.assertEqual(created.status_code, 200)
+        self.assertIn('Created draft order', created.text)
+        self.assertIn('with 2 shipments', created.text)
+        self.assertIn('Mobile', created.text)
+        self.assertIn('wallet was not charged', created.text)
+
+        self.env.invalidate_all()
+        orders = self._orders_of()
+        self.assertEqual(len(orders), 1)
+        self._assert_draft_uncharged(
+            orders, opening, {'First Customer', 'Second Customer'},
+        )
+        by_name = {
+            shipment.shipping_to_name: shipment
+            for shipment in orders.shipment_ids
+        }
+        self.assertEqual(by_name['First Customer'].total_weight, 0.5)
+        self.assertEqual(by_name['Second Customer'].order_payment_type, 'cod')
+        self.assertEqual(by_name['Second Customer'].cod_amount, 250.0)
+
+        replay = self.url_open('/my/orders/whatsapp_create_one', data={
+            'csrf_token': self._csrf(form.text),
+            'whatsapp_one_order_token': self._hidden_value(
+                form.text, 'whatsapp_one_order_token'),
+            'pickup_date': fields.Date.context_today(self.env.user).isoformat(),
+            'message': self._two_good_and_one_bad_message(),
+        })
+        self.assertIn('already submitted', replay.text)
+        self.env.invalidate_all()
+        self.assertEqual(len(self._orders_of()), 1)
+
+    def test_add_shipment_page_can_paste_several_messages_onto_the_draft(self):
+        self.authenticate(self.portal_login, self.portal_login)
+        opening = self.wallet.balance
+        manual = self.url_open('/my/orders/manual')
+        self.url_open('/my/orders/create', data={
+            'csrf_token': self._csrf(manual.text),
+            'pickup_date': fields.Date.context_today(self.env.user).isoformat(),
+            'shipping_to_name': 'Existing Customer',
+            'shipping_to_mobile': '9876543212',
+            'shipping_to_address': '15 Test Road',
+            'shipping_to_zip': '695001',
+            'item_description': 'Toys',
+            'total_weight': '1.0',
+            'order_payment_type': 'prepaid',
+        })
+        self.env.invalidate_all()
+        order = self._orders_of()
+        self.assertEqual(len(order), 1)
+        self.assertEqual(order.state, 'draft')
+
+        page = self.url_open('/my/orders/%s/shipments/new' % order.id)
+        self.assertEqual(page.status_code, 200)
+        self._assert_whatsapp_controls(page.text)
+        self.assertIn('id="kx_wa_add_shipments_form"', page.text)
+        self.assertIn('name="whatsapp_add_shipments_token"', page.text)
+        self.assertIn('Add all shipments to this order', page.text)
+
+        added = self.url_open(
+            '/my/orders/%s/shipments/whatsapp' % order.id,
+            data={
+                'csrf_token': self._csrf(page.text),
+                'whatsapp_add_shipments_token': self._hidden_value(
+                    page.text, 'whatsapp_add_shipments_token'),
+                'message': self._two_good_and_one_bad_message(),
+            },
+        )
+        self.assertEqual(added.status_code, 200)
+        self.assertIn('Added 2 shipments', added.text)
+        self.assertIn('Mobile', added.text)
+
+        self.env.invalidate_all()
+        self._assert_draft_uncharged(
+            order, opening,
+            {'Existing Customer', 'First Customer', 'Second Customer'},
+        )
+
+    def test_one_whatsapp_message_can_be_added_as_a_shipment(self):
+        self.authenticate(self.portal_login, self.portal_login)
+        opening = self.wallet.balance
+        manual = self.url_open('/my/orders/manual')
+        self.url_open('/my/orders/create', data={
+            'csrf_token': self._csrf(manual.text),
+            'pickup_date': fields.Date.context_today(self.env.user).isoformat(),
+            'shipping_to_name': 'Existing Customer',
+            'shipping_to_mobile': '9876543212',
+            'shipping_to_address': '15 Test Road',
+            'shipping_to_zip': '695001',
+            'item_description': 'Toys',
+            'total_weight': '1.0',
+            'order_payment_type': 'prepaid',
+        })
+        self.env.invalidate_all()
+        order = self._orders_of()
+        page = self.url_open('/my/orders/%s/shipments/new' % order.id)
+        added = self.url_open(
+            '/my/orders/%s/shipments/whatsapp' % order.id,
+            data={
+                'csrf_token': self._csrf(page.text),
+                'whatsapp_add_shipments_token': self._hidden_value(
+                    page.text, 'whatsapp_add_shipments_token'),
+                'message': WHATSAPP_ORDER_TEMPLATE,
+            },
+        )
+        self.assertEqual(added.status_code, 200)
+        self.assertIn('Added 1 shipment', added.text)
+        self.env.invalidate_all()
+        self._assert_draft_uncharged(
+            order, opening, {'Existing Customer', 'Customer Name'},
+        )
+
+    def test_whatsapp_shipments_cannot_be_added_after_pickup(self):
+        self.authenticate(self.portal_login, self.portal_login)
+        manual = self.url_open('/my/orders/manual')
+        self.url_open('/my/orders/create', data={
+            'csrf_token': self._csrf(manual.text),
+            'pickup_date': fields.Date.context_today(self.env.user).isoformat(),
+            'shipping_to_name': 'Existing Customer',
+            'shipping_to_mobile': '9876543212',
+            'shipping_to_address': '15 Test Road',
+            'shipping_to_zip': '695001',
+            'item_description': 'Toys',
+            'total_weight': '1.0',
+            'order_payment_type': 'prepaid',
+        })
+        self.env.invalidate_all()
+        order = self._orders_of()
+        detail = self.url_open('/my/orders/%s' % order.id)
+        self.url_open('/my/orders/request_pickup', data={
+            'csrf_token': self._csrf(detail.text),
+            'order_id': str(order.id),
+            'pickup_confirm_token': self._hidden_value(
+                detail.text, 'pickup_confirm_token'),
+        })
+        self.env.invalidate_all()
+        self.assertEqual(order.state, 'pickup_requested')
+        before = len(order.shipment_ids)
+
+        denied = self.url_open(
+            '/my/orders/%s/shipments/whatsapp' % order.id,
+            data={
+                'csrf_token': self._csrf(detail.text),
+                'whatsapp_add_shipments_token': 'unused',
+                'message': WHATSAPP_ORDER_TEMPLATE,
+            },
+        )
+        self.assertIn('still a draft', denied.text)
+        self.env.invalidate_all()
+        self.assertEqual(len(order.shipment_ids), before)

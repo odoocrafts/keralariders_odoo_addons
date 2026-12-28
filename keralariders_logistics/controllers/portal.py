@@ -41,6 +41,8 @@ class LogisticsPortal(CustomerPortal):
 
     _BULK_UPLOAD_TOKEN_KEY = 'bulk_upload_token'
     _WHATSAPP_CREATE_TOKEN_KEY = 'whatsapp_create_token'
+    _WHATSAPP_ONE_ORDER_TOKEN_KEY = 'whatsapp_one_order_token'
+    _WHATSAPP_ADD_SHIPMENTS_TOKEN_KEY = 'whatsapp_add_shipments_token'
     _PICKUP_CONFIRM_TOKEN_PREFIX = 'pickup_confirm_token_'
 
     @staticmethod
@@ -1167,6 +1169,9 @@ class LogisticsPortal(CustomerPortal):
         values = self._portal_shipment_form_values(
             seller, page_name='order_manual', hide_indiapost_pickup_date=True,
         )
+        values['whatsapp_one_order_token'] = self._issue_oneshot_token(
+            self._WHATSAPP_ONE_ORDER_TOKEN_KEY,
+        )
         return request.render("keralariders_logistics.portal_my_order_manual", values)
 
     @http.route(['/my/orders/create'], type='http', auth="user", website=True, methods=['POST'])
@@ -1226,6 +1231,9 @@ class LogisticsPortal(CustomerPortal):
             page_name='order_shipment_new',
             order=order,
             hide_indiapost_pickup_date=True,
+        )
+        values['whatsapp_add_shipments_token'] = self._issue_oneshot_token(
+            self._WHATSAPP_ADD_SHIPMENTS_TOKEN_KEY,
         )
         return request.render(
             "keralariders_logistics.portal_my_order_shipment_new", values,
@@ -1705,6 +1713,219 @@ class LogisticsPortal(CustomerPortal):
             )
         request.session['success'] = msg
         return request.redirect('/my/orders')
+
+    def _portal_whatsapp_add_blocks(self, seller, order, blocks, pickup_date,
+                                    article_type, sale_point):
+        """Create draft shipments on ``order`` from parsed WhatsApp blocks.
+
+        A bad block is reported and does not remove the shipments that saved.
+        """
+        created = []
+        failures = []
+        for block in blocks:
+            if not block['ok']:
+                failures.append(block)
+                continue
+            shipment_post = self._portal_whatsapp_post(
+                block['post'], pickup_date, article_type,
+            )
+            if not (shipment_post.get('sale_point') or '').strip():
+                chosen = (sale_point or '').strip()
+                if chosen:
+                    shipment_post['sale_point'] = chosen
+            try:
+                with request.env.cr.savepoint():
+                    shipment, warning = self._portal_create_draft_shipment(
+                        seller, shipment_post, order=order,
+                        require_known_pincode=True,
+                    )
+                created.append((shipment, warning))
+            except Exception as exc:
+                if not isinstance(exc, (UserError, ValidationError)):
+                    _logger.exception(
+                        'WhatsApp shipment paste failed for block %s',
+                        block['index'],
+                    )
+                failures.append({
+                    'index': block['index'],
+                    'reason': self._whatsapp_exc_message(exc),
+                })
+        return created, failures
+
+    def _portal_whatsapp_result_message(self, created, failures, created_text):
+        warnings = [warning for _shipment, warning in created if warning]
+        msg = created_text
+        if warnings:
+            msg += ' ' + ' '.join(warnings)
+        if failures:
+            msg += ' ' + _(
+                "%s message(s) were skipped."
+            ) % len(failures)
+            msg += ' ' + '; '.join(
+                _('Block %s: %s') % (item['index'], item['reason'])
+                for item in failures[:5]
+            )
+        return msg
+
+    def _portal_whatsapp_blocks_or_error(self, message, redirect_url):
+        blocks = parse_whatsapp_orders(message or '')
+        if not blocks:
+            request.session['error'] = _("Paste a WhatsApp message.")
+            return None, request.redirect(redirect_url)
+        if len(blocks) > WHATSAPP_ORDER_LIMIT:
+            request.session['error'] = _(
+                "Paste at most %s orders at a time."
+            ) % WHATSAPP_ORDER_LIMIT
+            return None, request.redirect(redirect_url)
+        return blocks, None
+
+    @http.route(
+        ['/my/orders/whatsapp_create_one'],
+        type='http', auth='user', methods=['POST'], website=True,
+    )
+    def portal_my_orders_whatsapp_create_one(self, **post):
+        """Create one draft order whose shipments are the pasted messages.
+
+        Pickup is not requested and the wallet is not charged.
+        """
+        seller = self._portal_seller()
+        if not seller:
+            return request.redirect('/my')
+        if not self._consume_oneshot_token(
+            self._WHATSAPP_ONE_ORDER_TOKEN_KEY,
+            post.get('whatsapp_one_order_token'),
+        ):
+            request.session['error'] = _(
+                "This WhatsApp paste was already submitted. Open your orders "
+                "list to continue, or start a new one."
+            )
+            return request.redirect('/my/orders')
+
+        pickup_date = (post.get('pickup_date') or '').strip()
+        if not pickup_date:
+            request.session['error'] = _("Pickup date is required.")
+            return request.redirect('/my/orders/manual')
+
+        shipping_from = request.env['logistics.shipment'].sudo()._shipping_from_vals_for_seller(seller)
+        if not shipping_from.get('shipping_from_zip'):
+            request.session['error'] = _(
+                "Update seller pickup pincode before creating shipments."
+            )
+            return request.redirect('/my/orders/manual')
+
+        blocks, error_response = self._portal_whatsapp_blocks_or_error(
+            post.get('message'), '/my/orders/manual',
+        )
+        if error_response:
+            return error_response
+
+        order = request.env['logistics.order'].browse()
+        created = []
+        failures = []
+        try:
+            with request.env.cr.savepoint():
+                order = request.env['logistics.order'].sudo().create({
+                    'seller_id': seller.id,
+                    'pickup_date': pickup_date,
+                })
+                created, failures = self._portal_whatsapp_add_blocks(
+                    seller, order, blocks, pickup_date,
+                    post.get('indiapost_article_type'),
+                    post.get('sale_point'),
+                )
+                if not created:
+                    raise UserError(_("No shipments were created."))
+        except Exception as exc:
+            if not isinstance(exc, (UserError, ValidationError)):
+                _logger.exception('WhatsApp one-order paste failed')
+            detail = '; '.join(
+                _('Block %s: %s') % (item['index'], item['reason'])
+                for item in failures[:5]
+            )
+            request.session['error'] = _(
+                "No shipments were created."
+            ) + ((' ' + detail) if detail else '')
+            return request.redirect('/my/orders/manual')
+
+        if len(created) == 1:
+            created_text = _(
+                "Created draft order %s with 1 shipment. Pickup was not "
+                "requested and your wallet was not charged."
+            ) % order.name
+        else:
+            created_text = _(
+                "Created draft order %s with %s shipments. Pickup was not "
+                "requested and your wallet was not charged."
+            ) % (order.name, len(created))
+        request.session['success'] = self._portal_whatsapp_result_message(
+            created, failures, created_text,
+        )
+        return request.redirect('/my/orders/%s' % order.id)
+
+    @http.route(
+        ['/my/orders/<int:order_id>/shipments/whatsapp'],
+        type='http', auth='user', methods=['POST'], website=True,
+    )
+    def portal_my_order_shipments_whatsapp(self, order_id=None, **post):
+        """Add pasted WhatsApp messages as shipments on a draft order."""
+        seller = self._portal_seller()
+        if not seller:
+            return request.redirect('/my')
+        order = self._portal_seller_order(seller, order_id)
+        if not order:
+            return request.redirect('/my/orders')
+        if order.state != 'draft':
+            request.session['error'] = _(
+                "Shipments can only be added while the order is still a draft."
+            )
+            return request.redirect('/my/orders/%s' % order.id)
+        if not self._consume_oneshot_token(
+            self._WHATSAPP_ADD_SHIPMENTS_TOKEN_KEY,
+            post.get('whatsapp_add_shipments_token'),
+        ):
+            request.session['error'] = _(
+                "This WhatsApp paste was already submitted. Open the order "
+                "to continue, or start a new paste."
+            )
+            return request.redirect('/my/orders/%s' % order.id)
+
+        blocks, error_response = self._portal_whatsapp_blocks_or_error(
+            post.get('message'),
+            '/my/orders/%s/shipments/new' % order.id,
+        )
+        if error_response:
+            return error_response
+
+        pickup_date = order.pickup_date and str(order.pickup_date) or ''
+        created, failures = self._portal_whatsapp_add_blocks(
+            seller, order, blocks, pickup_date,
+            post.get('indiapost_article_type'),
+            post.get('sale_point'),
+        )
+        if not created:
+            detail = '; '.join(
+                _('Block %s: %s') % (item['index'], item['reason'])
+                for item in failures[:5]
+            )
+            request.session['error'] = _(
+                "No shipments were added."
+            ) + ((' ' + detail) if detail else '')
+            return request.redirect('/my/orders/%s/shipments/new' % order.id)
+
+        if len(created) == 1:
+            created_text = _(
+                "Added 1 shipment to order %s. Pickup was not requested and "
+                "your wallet was not charged."
+            ) % order.name
+        else:
+            created_text = _(
+                "Added %s shipments to order %s. Pickup was not requested "
+                "and your wallet was not charged."
+            ) % (len(created), order.name)
+        request.session['success'] = self._portal_whatsapp_result_message(
+            created, failures, created_text,
+        )
+        return request.redirect('/my/orders/%s' % order.id)
 
     def _portal_apply_pickup_request(self, order, redirect_url):
         """Debit the order wallet and request pickup.
