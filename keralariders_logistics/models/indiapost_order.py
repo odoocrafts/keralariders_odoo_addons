@@ -5,11 +5,15 @@ with the bulk booking endpoint: one order becomes one ``articles`` array.
 """
 
 import logging
+import time
 import threading
 
 from odoo import api, fields, models, modules, SUPERUSER_ID, _
 from odoo.exceptions import UserError, ValidationError
 from odoo.modules.registry import Registry
+
+# Keep one autobook cron run well under the server 120 s cron limit.
+_AUTOBOOK_CRON_BUDGET_SECONDS = 60
 
 from . import indiapost_common as ipc
 from .indiapost_client import IndiapostApiError
@@ -257,7 +261,14 @@ class Order(models.Model):
         pending = Shipment.search(domain, limit=limit, order='id')
         orders = pending.mapped('order_id')
         done = 0
+        started = time.monotonic()
+        budget = _AUTOBOOK_CRON_BUDGET_SECONDS
+        in_test = modules.module.current_test
+        stopped_early = False
         for order in orders:
+            if time.monotonic() - started >= budget:
+                stopped_early = True
+                break
             try:
                 order._ip_autobook_after_pickup()
                 done += 1
@@ -267,14 +278,23 @@ class Order(models.Model):
                     raise
                 _logger.exception(
                     'India Post autobook cron failed for order %s', order.name)
+            if not in_test:
+                # Keep finished bookings even if a later order fails or the
+                # worker is stopped.
+                self.env.cr.commit()
         remaining = max(limit - len(pending), 0)
-        if remaining:
+        if remaining and not stopped_early and time.monotonic() - started < budget:
             done += self._cron_indiapost_rebook_failed(
-                limit=remaining, order_ids=order_ids)
+                limit=remaining, order_ids=order_ids,
+                deadline=started + budget)
+        if stopped_early:
+            _logger.info(
+                'India Post autobook cron stopped after %.0f s; the rest waits '
+                'for the next run.', time.monotonic() - started)
         return done
 
     @api.model
-    def _cron_indiapost_rebook_failed(self, limit=40, order_ids=None):
+    def _cron_indiapost_rebook_failed(self, limit=40, order_ids=None, deadline=None):
         """Book cancelled shipments that never received an ARN.
 
         Only a recent transient India Post failure qualifies. A seller cancel
@@ -302,6 +322,8 @@ class Order(models.Model):
         for shipment in candidates:
             if attempted >= limit:
                 break
+            if deadline is not None and time.monotonic() >= deadline:
+                break
             if not shipment._ip_retryable_booking_failure(since=since):
                 continue
             attempted += 1
@@ -322,6 +344,8 @@ class Order(models.Model):
                 _logger.warning(
                     'India Post autobook cron retry of %s did not book: %s',
                     shipment.name, message or '')
+            if not modules.module.current_test:
+                self.env.cr.commit()
         return done
 
     def action_indiapost_book_order(self):

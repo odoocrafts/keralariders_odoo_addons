@@ -44,3 +44,4 @@ from . import test_kx_poster_tariff
 from . import test_kx_network_ops
 from . import test_indiapost_outage
 from . import test_portal_seller_survey
+from . import test_kx_connection_fixes

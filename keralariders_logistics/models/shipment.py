@@ -204,9 +204,9 @@ class Shipment(models.Model):
             if png and png[:8] == b'\x89PNG\r\n\x1a\n':
                 return png
         except Exception:
-            _logger.info(
+            _logger.warning(
                 'Odoo barcode() PNG unavailable for %s %r; using fallback',
-                barcode_type, value, exc_info=True,
+                barcode_type, value,
             )
         if kind == 'code128':
             try:

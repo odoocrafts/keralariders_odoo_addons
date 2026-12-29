@@ -11,16 +11,19 @@ import hmac
 import json
 import logging
 import secrets
+import time
 from datetime import timedelta
 
 from odoo import api, fields, models, _
 from odoo.exceptions import AccessError, UserError
+from odoo import modules
 
 _logger = logging.getLogger(__name__)
 
 KEY_PREFIX = 'kx_'
 SECRET_PREFIX = 'kxs_'
 DEFAULT_DAILY_LIMIT = 5000
+LAST_USED_REFRESH_MINUTES = 5
 IDEMPOTENCY_HOURS = 48
 LOG_RETENTION_DAYS = 90
 PBKDF_LIKE_HMAC = hashlib.sha256
@@ -162,21 +165,55 @@ class SellerApiCredential(models.Model):
         return credential
 
     def consume_rate_limit(self):
-        """Increment today's counter. Returns (allowed, limit, remaining)."""
+        """Increment today's counter. Returns (allowed, limit, remaining).
+
+        The counter is updated with one atomic UPDATE in its own short
+        transaction, so parallel requests with the same key no longer fight
+        over the credential row and raise serialization errors. last_used_at
+        is refreshed at most once every few minutes.
+        """
         self.ensure_one()
         today = fields.Date.context_today(self)
         limit = self._daily_limit()
-        count = self.request_count or 0
-        if self.request_count_date != today:
-            count = 0
-        if count >= limit:
+        self.flush_recordset(['request_count', 'request_count_date', 'last_used_at'])
+        sql = """
+            UPDATE logistics_seller_api_credential
+               SET request_count = CASE
+                       WHEN request_count_date IS DISTINCT FROM %(today)s THEN 1
+                       ELSE COALESCE(request_count, 0) + 1
+                   END,
+                   request_count_date = %(today)s,
+                   last_used_at = CASE
+                       WHEN last_used_at IS NULL
+                            OR last_used_at < (now() AT TIME ZONE 'UTC')
+                               - make_interval(mins => %(mins)s)
+                       THEN (now() AT TIME ZONE 'UTC')
+                       ELSE last_used_at
+                   END
+             WHERE id = %(id)s
+         RETURNING request_count
+        """
+        params = {'today': today, 'mins': LAST_USED_REFRESH_MINUTES, 'id': self.id}
+        if modules.module.current_test:
+            # Test records are not committed, so a separate cursor cannot see them.
+            self.env.cr.execute(sql, params)
+            count = self.env.cr.fetchone()[0]
+        else:
+            count = None
+            for attempt in range(5):
+                try:
+                    with self.env.registry.cursor() as cr:
+                        cr.execute(sql, params)
+                        count = cr.fetchone()[0]
+                    break
+                except Exception as exc:
+                    if getattr(exc, 'pgcode', None) in ('40001', '40P01') and attempt < 4:
+                        time.sleep(0.05 * (attempt + 1))
+                        continue
+                    raise
+        self.invalidate_recordset(['request_count', 'request_count_date', 'last_used_at'])
+        if count > limit:
             return False, limit, 0
-        count += 1
-        self.sudo().write({
-            'request_count': count,
-            'request_count_date': today,
-            'last_used_at': fields.Datetime.now(),
-        })
         return True, limit, max(0, limit - count)
 
 
