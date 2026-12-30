@@ -40,7 +40,26 @@ TRACKING_BATCH_SIZE = 500
 # for every open article does not finish in time.
 TRACKING_CRON_LIMIT = 400
 # Shipments in these states will never move again, so stop polling them.
+# Cancelled is final too, except when India Post itself cancelled the article:
+# India Post sometimes moves such an article again afterwards, so recent
+# India-Post-cancelled shipments are polled again (see the cancelled recheck
+# in cron_sync_tracking).
 TRACKING_FINAL_STATES = ('delivered', 'cancelled', 'returned')
+# How far back (from the India Post cancellation scan) a cancelled shipment
+# is still rechecked, and how many cancelled shipments one cron run may add.
+TRACKING_CANCELLED_RECHECK_DAYS = 60
+TRACKING_CANCELLED_QUOTA = 50
+# A cancelled shipment is asked about at most this often.
+TRACKING_CANCELLED_RECHECK_HOURS = 6
+
+# Custody-event notes written when a person cancels in Odoo (seller portal,
+# admin button, draft cancel). Such a cancellation is deliberate and must not
+# be undone by a later India Post scan.
+_ODOO_CANCEL_NOTE_PREFIXES = (
+    'cancelled by ',
+    'cancelled before india post scan by ',
+    'draft cancelled by ',
+)
 
 # (shipment state, custody event type) for each recognised scan. A state of
 # None means "record the scan but leave the status alone" — on-hold and
@@ -237,6 +256,75 @@ class IndiapostTracking(models.AbstractModel):
         ]
 
     @api.model
+    def _ip_cancelled_recheck_candidates(self, limit=TRACKING_CANCELLED_QUOTA):
+        """Cancelled India Post shipments that are still worth polling.
+
+        India Post can mark an article cancelled (pickup cancelled, booking
+        rejected) and move it again later. Those shipments keep their article
+        number, so they can be polled. A shipment cancelled by the seller or
+        an admin in Odoo is left alone: a pre-scan cancel also clears the
+        article number, and any Odoo cancel writes a "Cancelled by ..."
+        custody event.
+
+        Kept small: cancelled within TRACKING_CANCELLED_RECHECK_DAYS, not
+        polled in the last TRACKING_CANCELLED_RECHECK_HOURS, oldest poll
+        first, at most `limit`.
+        """
+        Shipment = self.env['logistics.shipment'].sudo()
+        if limit <= 0:
+            return Shipment.browse()
+        now = fields.Datetime.now()
+        recheck_before = now - datetime.timedelta(
+            hours=TRACKING_CANCELLED_RECHECK_HOURS)
+        cancelled = Shipment.search([
+            ('fulfilment_method', '=', 'indiapost'),
+            ('indiapost_article_number', '!=', False),
+            ('state', '=', 'cancelled'),
+            '|',
+            ('indiapost_last_tracking_sync', '=', False),
+            ('indiapost_last_tracking_sync', '<=', recheck_before),
+        ], order='indiapost_last_tracking_sync asc nulls first, id')
+        eligible = self._ip_indiapost_cancelled(cancelled)
+        return eligible[:limit]
+
+    @api.model
+    def _ip_indiapost_cancelled(self, shipments):
+        """Subset of `shipments` that India Post cancelled (not a person)."""
+        if not shipments:
+            return shipments
+        since = fields.Datetime.now() - datetime.timedelta(
+            days=TRACKING_CANCELLED_RECHECK_DAYS)
+        events = self.env['logistics.shipment.event'].sudo().search([
+            ('shipment_id', 'in', shipments.ids),
+            '|',
+            ('indiapost_event_key', '!=', False),
+            ('event_type', '=', 'status_override'),
+        ])
+        ip_cancelled_on = {}
+        odoo_cancelled = set()
+        for event in events:
+            sid = event.shipment_id.id
+            if event.event_type == 'status_override':
+                note = (event.note or '').strip().lower()
+                if note.startswith(_ODOO_CANCEL_NOTE_PREFIXES):
+                    odoo_cancelled.add(sid)
+                continue
+            if not event.indiapost_event_key:
+                continue
+            state, _event_type, _label = classify_event(
+                event.indiapost_event_code)
+            if state == 'cancelled':
+                moment = event.event_time or event.create_date
+                if moment and moment > ip_cancelled_on.get(
+                        sid, datetime.datetime.min):
+                    ip_cancelled_on[sid] = moment
+        return shipments.filtered(
+            lambda s: s.id in ip_cancelled_on
+            and s.id not in odoo_cancelled
+            and ip_cancelled_on[s.id] >= since
+        )
+
+    @api.model
     def cron_sync_tracking(self, limit=TRACKING_CRON_LIMIT):
         """Poll India Post for the oldest open articles and apply the scans.
 
@@ -252,11 +340,21 @@ class IndiapostTracking(models.AbstractModel):
         if not Client._ip_is_configured():
             _logger.info('India Post tracking sync skipped: not configured.')
             return 0
+        quota = min(TRACKING_CANCELLED_QUOTA, max(limit // 4, 0))
+        cancelled = self._ip_cancelled_recheck_candidates(limit=quota)
         shipments = self.env['logistics.shipment'].sudo().search(
             self._ip_trackable_domain(),
             order='indiapost_last_tracking_sync asc nulls first, id',
-            limit=limit,
+            limit=max(limit - len(cancelled), 0),
         )
+        # Cancelled shipments only use slots the open ones leave free, plus
+        # at most the quota, so the run stays one bulk call of `limit`.
+        spare = max(limit - len(shipments) - len(cancelled), 0)
+        if spare:
+            cancelled |= self._ip_cancelled_recheck_candidates(
+                limit=len(cancelled) + spare,
+            ) - cancelled
+        shipments |= cancelled
         updated = self.sync_shipments(shipments)
         # Delivered articles leave the poller; finish a pending re-quote if
         # actuals were stored earlier (typically by a webhook).
@@ -653,7 +751,15 @@ class IndiapostTracking(models.AbstractModel):
     @api.model
     def _ip_target_state(self, shipment, parsed):
         """The state the scans imply, or None to leave the shipment alone."""
-        if shipment.state in TRACKING_FINAL_STATES:
+        # India Post sometimes moves an article again after cancelling it.
+        # Such a shipment may leave Cancelled when a later scan shows real
+        # movement. Delivered and returned stay final, and so does a
+        # cancellation made by a person in Odoo.
+        revive_cancelled = (
+            shipment.state == 'cancelled'
+            and bool(self._ip_indiapost_cancelled(shipment))
+        )
+        if shipment.state in TRACKING_FINAL_STATES and not revive_cancelled:
             return None
 
         # "Item Delivered" after a return has been confirmed means delivered
@@ -661,7 +767,8 @@ class IndiapostTracking(models.AbstractModel):
         # vendor's own note on ITEM_DELIVERY says "addressee or sender".
         return_seen = False
         target = None
-        for item in parsed:
+        cancel_index = None
+        for index, item in enumerate(parsed):
             state = item['state']
             if state == 'returned':
                 return_seen = True
@@ -669,13 +776,29 @@ class IndiapostTracking(models.AbstractModel):
                 continue
             if state == 'delivered' and return_seen:
                 state = 'returned'
+            if state == 'cancelled':
+                cancel_index = index
             target = state
+
+        if revive_cancelled:
+            # Only movement scanned after the cancellation counts. The
+            # cancellation itself, or an older scan, keeps it cancelled.
+            target = None
+            start = (cancel_index + 1) if cancel_index is not None else 0
+            for item in parsed[start:]:
+                state = item['state']
+                if state and state != 'cancelled':
+                    target = state
+            if not target:
+                return None
 
         if not target or target == shipment.state:
             return None
         # Never regress: a late in-transit scan must not pull an out-for-delivery
         # shipment backwards.
-        if _STATE_PROGRESS.get(target, 0) < _STATE_PROGRESS.get(shipment.state, 0):
+        if (not revive_cancelled
+                and _STATE_PROGRESS.get(target, 0)
+                < _STATE_PROGRESS.get(shipment.state, 0)):
             return None
         # "Pickup Request Raised" on an unpaid Order Added draft used to flip
         # the shipment (and its order) to Pickup Requested. That showed the
