@@ -203,6 +203,13 @@ class SellerApiCredential(models.Model):
             for attempt in range(5):
                 try:
                     with self.env.registry.cursor() as cr:
+                        # Odoo opens transactions in REPEATABLE READ. When two
+                        # requests with the same key overlap, the second UPDATE
+                        # then fails with "could not serialize access due to
+                        # concurrent update" (and Odoo logs it as a bad query).
+                        # READ COMMITTED waits for the other request instead and
+                        # increments the value it committed.
+                        cr.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
                         cr.execute(sql, params)
                         count = cr.fetchone()[0]
                     break
